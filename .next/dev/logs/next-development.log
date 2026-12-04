@@ -1,0 +1,9 @@
+{"timestamp":"00:00:00.578","source":"Server","level":"LOG","message":"- Cache Components enabled"}
+{"timestamp":"00:00:00.578","source":"Server","level":"LOG","message":"- Partial Prefetching enabled"}
+{"timestamp":"00:00:00.578","source":"Server","level":"LOG","message":""}
+{"timestamp":"00:00:02.719","source":"Browser","level":"INFO","message":"Download the React DevTools for a better development experience: https://react.dev/link/react-devtools"}
+{"timestamp":"00:00:41.229","source":"Browser","level":"INFO","message":"Download the React DevTools for a better development experience: https://react.dev/link/react-devtools"}
+{"timestamp":"00:01:27.618","source":"Server","level":"ERROR","message":"[proxy] 已有 Supabase cookie 但驗證失敗： {}"}
+{"timestamp":"00:01:27.627","source":"Server","level":"ERROR","message":"[proxy] 已有 Supabase cookie 但驗證失敗： {}"}
+{"timestamp":"00:01:27.798","source":"Browser","level":"INFO","message":"Download the React DevTools for a better development experience: https://react.dev/link/react-devtools"}
+{"timestamp":"00:01:41.839","source":"Browser","level":"INFO","message":"Download the React DevTools for a better development experience: https://react.dev/link/react-devtools"}
