@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { createClient } from "../../lib/supabase/client";
+import { rememberInviteFromUrl } from "../../lib/invite";
 
 type AuthMode = "login" | "register";
 type FieldErrors = {
@@ -17,6 +18,9 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [notice, setNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // 從邀請連結被導到登入頁時，先記住邀請碼
+  useEffect(() => { rememberInviteFromUrl(); }, []);
 
   async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

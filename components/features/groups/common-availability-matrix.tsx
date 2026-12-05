@@ -12,8 +12,8 @@ type CommonAvailabilityMatrixProps = {
   onClose: () => void;
 };
 
-const START_HOUR = 8;
-const END_HOUR = 21;
+const START_HOUR = 6;
+const END_HOUR = 24;
 
 function formatHour(hour: number) {
   return `${String(hour).padStart(2, "0")}:00`;
@@ -61,7 +61,7 @@ export function CommonAvailabilityMatrix({
         </header>
 
         {hasAvailableHour ? (
-          <div aria-label="共同空檔時段" className="matrix-scroll">
+          <div aria-label="共同空檔時段" className="matrix-scroll" style={{ maxHeight: "60vh" }}>
             <div className="availability-grid" role="grid">
               <div className="availability-row availability-heading" role="row">
                 <span aria-label="時間" role="columnheader">時間</span>
