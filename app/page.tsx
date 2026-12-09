@@ -2,15 +2,21 @@
 
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { isGroupScheduleShortcut } from "@/lib/ai-scheduling";
+import { createRiriMcpServer } from "@/lib/mcp/tools";
+import { InProcessMcpTransport, McpClient } from "@/lib/mcp/client";
+import type { McpExecutionRecord } from "@/lib/mcp/types";
+import { runButlerWithMcp } from "@/lib/ai-butler-agent";
 import {
-  findAvailableScheduleSlots,
-  getCurrentDateReply,
-  isAvailabilityFollowUp,
-  isAvailabilityQuestion,
-  isGroupScheduleShortcut,
-  parseAvailabilityDuration,
-} from "@/lib/ai-scheduling";
-import { findEventsToDelete, isDeleteRequest, PERIOD_GUIDE, planFromMessage } from "@/lib/ai-butler";
+  DEFAULT_AI_PERSONA,
+  loadAiPersona,
+  saveAiPersona,
+  TONE_LABELS,
+  type AiPersona,
+  type PersonaTone,
+} from "@/lib/ai-persona";
+import { PLAN_MODE_LABELS, type PlanMode, type StudySession } from "@/lib/study-plan";
+import { PERIOD_GUIDE, planFromMessage } from "@/lib/ai-butler";
 import { buildInviteLink, clearPendingInvite, getPendingInvite } from "@/lib/invite";
 import { hasTimeConflict, isPastSchedule, isValidTimeRange, type TimeRange } from "@/lib/schedules";
 import { MAX_GROUP_NAME_LENGTH, validateGroupName } from "@/lib/groups";
@@ -56,8 +62,8 @@ type GroupInfo = {
   members: GroupMember[];
 };
 
-type Proposal = Omit<ScheduleItem, "id">;
-type ModalName = "event" | "category" | "group" | "join" | null;
+type Proposal = Omit<ScheduleItem, "id"> & { locked?: boolean };
+type ModalName = "event" | "category" | "group" | "join" | "persona" | null;
 type ButlerRequest = { text: string; rejected: { date: string; start: number; end: number }[] };
 type AvailabilityQuery = {
   dateKeys: string[];
@@ -204,6 +210,20 @@ function readHiddenIds(userId: string): string[] {
   }
 }
 
+function lockedStorageKey(userId: string) {
+  return `locked-study-events:${userId}`;
+}
+
+function readLockedIds(userId: string): string[] {
+  if (!userId) return [];
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(lockedStorageKey(userId)) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function getTodayKey() {
   return getDateKey(new Date());
 }
@@ -285,6 +305,12 @@ export default function Home() {
   const [chosenColors, setChosenColors] = useState<Record<string, string>>({});
   const [commonAvailabilityOpen, setCommonAvailabilityOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState("");
+  const [planMode, setPlanMode] = useState<PlanMode>("chill");
+  const [persona, setPersona] = useState<AiPersona>(DEFAULT_AI_PERSONA);
+  const [personaDraft, setPersonaDraft] = useState<AiPersona>(DEFAULT_AI_PERSONA);
+  const [mcpRecords, setMcpRecords] = useState<McpExecutionRecord[]>([]);
+  const [mcpTraceOpen, setMcpTraceOpen] = useState(true);
+  const [lockedIds, setLockedIds] = useState<string[]>([]);
   const confirmedProposalSignatures = useRef(new Set<string>());
 
   // 在同一個分頁貼上邀請連結時，只有 # 後面改變，需要重新載入才會處理
@@ -311,6 +337,10 @@ export default function Home() {
       const userId = authData.user.id;
       setCurrentUserId(userId);
       setHiddenIds(readHiddenIds(userId));
+      setLockedIds(readLockedIds(userId));
+      const loadedPersona = loadAiPersona(userId);
+      setPersona(loadedPersona);
+      setPersonaDraft(loadedPersona);
       const history = readChatHistory(userId);
       setMessages((current) => current.length ? current : history);
       const savedName = authData.user.user_metadata?.full_name;
@@ -689,6 +719,9 @@ export default function Home() {
     const selectedCategory = categories.find((item) => item.name === eventCategory);
     if (!selectedCategory) { showToast("找不到行程類別，請重新選擇"); return; }
     if (editing) {
+      if (lockedIds.includes(editing.id) && !window.confirm("這個讀書時段已鎖定，確定要修改嗎？")) {
+        return;
+      }
       const { data, error: updateError } = await supabase.from("events").update({
         category_id: selectedCategory.id,
         title,
@@ -801,7 +834,7 @@ export default function Home() {
     showToast("小組已儲存到資料庫");
   }
 
-  function sendMessage(event: FormEvent<HTMLFormElement>) {
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = draft.trim();
     if (!text) return;
@@ -809,109 +842,95 @@ export default function Home() {
     setProposal(null);
     setDeleteCandidates(null);
 
-    if (isDeleteRequest(text)) {
-      const found = findEventsToDelete(text, userItems).slice(0, 10);
-      setMessages((current) => [...current, text, found.length
-        ? "找到下面的行程。小組行程可選「只對我隱藏」或「刪除（所有人）」。"
-        : "找不到符合的行程。可以說行程名稱或日期，例如「刪除釣魚」或「取消下週三的讀書」。"]);
-      setDeleteCandidates(found.length ? found : null);
-      return;
-    }
-
-    if (/今天.*(?:幾月幾號|幾月幾日|日期|星期幾)|現在.*日期/.test(text)) {
-      setMessages((current) => [...current, text, getCurrentDateReply()]);
-      return;
-    }
-
-    const isAvailabilityFollowUpMessage = Boolean(lastAvailabilityQuery)
-      && isAvailabilityFollowUp(text);
-    if (isAvailabilityQuestion(text) || isAvailabilityFollowUpMessage) {
-      const needsGroupAvailability = isAvailabilityFollowUpMessage
-        ? lastAvailabilityQuery!.isGroupQuery
-        : mode === "group" || /小組|大家|成員|共同/.test(text);
-      const queryGroup = isAvailabilityFollowUpMessage
-        ? groups.find((group) => group.id === lastAvailabilityQuery!.groupId)
-        : activeGroup;
-      if (needsGroupAvailability && !queryGroup) {
-        setMessages((current) => [...current, text, "請先選擇或建立小組，我才能查詢大家的共同空檔。"]);
-        return;
-      }
-
-      const durationHours = isAvailabilityFollowUpMessage
-        ? lastAvailabilityQuery!.durationHours
-        : parseAvailabilityDuration(text);
-      if (durationHours === null) {
-        setMessages((current) => [...current, text, "查詢時長必須大於 0 小時且不可超過一天，請調整後再試。"]);
-        return;
-      }
-
-      const nextWeekRequested = /下週|下周/.test(text);
-      const targetWeek = nextWeekRequested
-        ? getCalendarDates(shiftCalendarDate(new Date(), "week", 1), "week")
-        : isAvailabilityFollowUpMessage
-          ? lastAvailabilityQuery!.dateKeys.map(parseDateKey)
-          : weekDates;
-      const dateKeys = isAvailabilityFollowUpMessage
-        ? lastAvailabilityQuery!.dateKeys
-        : targetWeek.map(getDateKey);
-      const periodLabel = isAvailabilityFollowUpMessage
-        ? lastAvailabilityQuery!.periodLabel
-        : nextWeekRequested ? "下週" : "本週";
-      const query: AvailabilityQuery = {
-        dateKeys,
-        durationHours,
-        groupId: needsGroupAvailability ? queryGroup?.id ?? null : null,
-        groupName: needsGroupAvailability ? queryGroup?.name ?? null : null,
-        isGroupQuery: needsGroupAvailability,
-        periodLabel,
-      };
-      setLastAvailabilityQuery(query);
-
-      const busyRangesByDate: Record<string, TimeRange[][]> = Object.fromEntries(
-        dateKeys.map((dateKey) => {
-          const memberRanges = needsGroupAvailability
-            ? getGroupBusyRanges(dateKey, queryGroup)
-            : [calendarItems
-              .filter((item) => item.date === dateKey && !item.group && !item.masked)
-              .map(({ start, end }) => ({ start, end }))];
-          return [dateKey, memberRanges];
-        }),
-      );
-      const slots = findAvailableScheduleSlots(
-        dateKeys,
-        busyRangesByDate,
-        durationHours,
-      );
-      const reply = slots.length === 0
-        ? `${periodLabel}找不到至少 ${durationHours} 小時的${needsGroupAvailability ? "小組共同" : ""}空檔。`
-        : `${needsGroupAvailability ? `「${query.groupName}」你與已開啟分享的成員` : "你"}${periodLabel}至少 ${durationHours} 小時的空檔：${
-          slots.slice(0, 8).map((slot) => (
-            `${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
-          )).join("、")
-        }${slots.length > 8 ? `，另有 ${slots.length - 8} 個時段` : ""}。`;
-      setMessages((current) => [...current, text, reply]);
-      return;
-    }
-
     const isGroupMode = mode === "group";
     if (isGroupMode && !activeGroup) {
       setMessages((current) => [...current, text, "請先選擇或建立小組，我才能協調成員的共同空檔。"]);
       return;
     }
 
-    const result = buildPlan(text, []);
-    if (!result.success) {
-      setMessages((current) => [...current, text, result.reply]);
+    const studySessions: StudySession[] = userItems
+      .filter((item) => lockedIds.includes(item.id) && !item.group && !item.masked)
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        category: "學習",
+        dateKey: item.date,
+        start: item.start,
+        end: item.end,
+        locked: true,
+      }));
+
+    const mcpServer = createRiriMcpServer();
+    const mcpClient = new McpClient(
+      new InProcessMcpTransport(mcpServer, () => ({
+        now: new Date(),
+        viewDateKeys: weekDates.map(getDateKey),
+        categoryNames: categories.map((item) => item.name),
+        events: userItems,
+        studySessions,
+        busyFor: (dateKey) => (
+          isGroupMode
+            ? getGroupBusyRanges(dateKey, activeGroup)
+            : [calendarItems
+              .filter((item) => item.date === dateKey && !item.masked)
+              .map(({ start, end }) => ({ start, end }))]
+        ),
+        defaultTitle: isGroupMode && isGroupScheduleShortcut(text) ? "小組會議" : undefined,
+      })),
+    );
+
+    const response = await runButlerWithMcp({
+      text,
+      mcpClient,
+      persona,
+      planMode,
+      viewDateKeys: weekDates.map(getDateKey),
+      isGroupMode,
+      activeGroupId: activeGroup?.id ?? null,
+      activeGroupName: activeGroup?.name ?? null,
+      lastAvailabilityQuery,
+    });
+
+    if (response.toolRecords.length > 0) {
+      setMcpRecords((current) => [...response.toolRecords, ...current].slice(0, 12));
+    }
+
+    if (response.deleteCandidates) {
+      setMessages((current) => [...current, text, response.reply]);
+      setDeleteCandidates(
+        response.deleteCandidates.length > 0
+          ? response.deleteCandidates.map((item) => ({ ...item, category: item.category ?? "工作" }))
+          : null,
+      );
       return;
     }
 
-    setMessages((current) => [
-      ...current,
-      text,
-      `我整理了排程提案${result.usedDefaultDuration ? "（沒說時長的先排 1 小時）" : ""}，確認前不會新增到行事曆。`,
-    ]);
-    setLastRequest({ text, rejected: [] });
-    setProposal(toProposals(result.proposals));
+    if (response.availabilityResult) {
+      const av = response.availabilityResult;
+      setLastAvailabilityQuery({
+        dateKeys: av.dateKeys,
+        durationHours: av.durationHours,
+        groupId: av.isGroupQuery ? activeGroup?.id ?? null : null,
+        groupName: av.isGroupQuery ? activeGroup?.name ?? null : null,
+        isGroupQuery: av.isGroupQuery,
+        periodLabel: av.periodLabel,
+      });
+      const replyText = av.slots.length === 0
+        ? `${av.periodLabel}找不到至少 ${av.durationHours} 小時的${av.isGroupQuery ? "小組共同" : ""}空檔。`
+        : `${av.isGroupQuery ? `「${activeGroup?.name ?? ""}」你與已開啟分享的成員` : "你"}${av.periodLabel}至少 ${av.durationHours} 小時的空檔：${
+          av.slots.slice(0, 8).map((slot) => (
+            `${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
+          )).join("、")
+        }${av.slots.length > 8 ? `，另有 ${av.slots.length - 8} 個時段` : ""}。`;
+      setMessages((current) => [...current, text, replyText]);
+      return;
+    }
+
+    setMessages((current) => [...current, text, response.reply]);
+    if (response.proposals && response.proposals.length > 0) {
+      setLastRequest({ text, rejected: [] });
+      setProposal(toProposals(response.proposals));
+    }
   }
 
   function buildPlan(text: string, rejected: ButlerRequest["rejected"]) {
@@ -932,7 +951,7 @@ export default function Home() {
     });
   }
 
-  function toProposals(items: { title: string; category: string; date: string; start: number; end: number }[]): Proposal[] {
+  function toProposals(items: { title: string; category: string; date: string; start: number; end: number; locked?: boolean }[]): Proposal[] {
     const isGroupMode = mode === "group";
     return items.map((item) => ({
       ...item,
@@ -940,6 +959,7 @@ export default function Home() {
         : categories.some((entry) => entry.name === item.category) ? item.category : categories[0]?.name ?? item.category,
       group: isGroupMode,
       groupId: isGroupMode ? activeGroup?.id : undefined,
+      locked: item.locked,
     }));
   }
 
@@ -1019,6 +1039,18 @@ export default function Home() {
       return;
     }
     confirmedProposalSignatures.current.add(signature);
+    const newlyLockedIds = savedRows
+      .filter((_, index) => proposal[index]?.locked)
+      .map((row) => row.id);
+    if (newlyLockedIds.length > 0) {
+      const nextLocked = [...new Set([...lockedIds, ...newlyLockedIds])];
+      setLockedIds(nextLocked);
+      try {
+        window.localStorage.setItem(lockedStorageKey(currentUserId), JSON.stringify(nextLocked));
+      } catch {
+        // 忽略無法寫入瀏覽器儲存空間的情況
+      }
+    }
     setUserItems((current) => [...current, ...proposal.map((item, index) => ({
       ...item,
       category: categories.some((entry) => entry.name === item.category) ? item.category : categories[0]?.name ?? item.category,
@@ -1026,7 +1058,7 @@ export default function Home() {
     }))]);
     setCalendarAnchorKey(proposal[0].date);
     setProposal(null);
-    showToast("AI 排程已成功儲存到資料庫");
+    showToast(newlyLockedIds.length > 0 ? "讀書計畫已儲存並鎖定時段" : "AI 排程已成功儲存到資料庫");
   }
 
   function joinByLink(event: FormEvent<HTMLFormElement>) {
@@ -1061,12 +1093,22 @@ export default function Home() {
 
   async function removeItem(item: ScheduleItem) {
     const when = `${dateLabel(parseDateKey(item.date))} ${formatTime(item.start)}`;
-    const warning = item.group ? "\n這是小組行程，刪除後所有成員都看不到。" : "";
+    const lockWarning = lockedIds.includes(item.id) ? "\n這是已鎖定的讀書時段，刪除前請再次確認。" : "";
+    const warning = item.group ? "\n這是小組行程，刪除後所有成員都看不到。" : lockWarning;
     if (!window.confirm(`確定要刪除「${item.title}」（${when}）嗎？${warning}`)) return;
     const { data, error } = await supabase.from(item.group ? "app_group_events" : "events").delete().eq("id", item.id).select("id");
     if (error || !data?.length) {
       showToast(`刪除失敗：${error?.message ?? (item.group ? "只有建立行程的人或小組建立者可以刪除" : "沒有刪除權限")}`);
       return;
+    }
+    if (lockedIds.includes(item.id)) {
+      const nextLocked = lockedIds.filter((id) => id !== item.id);
+      setLockedIds(nextLocked);
+      try {
+        window.localStorage.setItem(lockedStorageKey(currentUserId), JSON.stringify(nextLocked));
+      } catch {
+        // 忽略無法寫入瀏覽器儲存空間的情況
+      }
     }
     setUserItems((current) => current.filter((entry) => entry.id !== item.id));
     setDeleteCandidates((current) => {
@@ -1084,10 +1126,20 @@ export default function Home() {
       // 忽略無法存取瀏覽器儲存空間的情況
     }
     setMessages([]);
+    setMcpRecords([]);
     setProposal(null);
     setDeleteCandidates(null);
     setLastRequest(null);
     setLastAvailabilityQuery(null);
+  }
+
+  function savePersonaSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const saved = saveAiPersona(currentUserId, personaDraft);
+    setPersona(saved);
+    setPersonaDraft(saved);
+    setModal(null);
+    showToast(`已更新「${saved.name}」的人設`);
   }
 
   async function chooseMyColor(color: string) {
@@ -1372,7 +1424,7 @@ export default function Home() {
                           onClick={() => item.masked ? showToast("為保護隱私，不會顯示這段行程的詳細資訊")
                             : item.group ? void removeItem(item) : openEditEvent(item)}
                         >
-                          <span className="event-title">{item.title}</span>
+                          <span className="event-title">{lockedIds.includes(item.id) ? `🔒 ${item.title}` : item.title}</span>
                           <span className="event-time">{formatTime(item.start)} – {formatTime(item.end)}</span>
                         </button>
                       );
@@ -1440,17 +1492,52 @@ export default function Home() {
       {assistantOpen ? (
         <aside className="assistant-panel">
           <div className="assistant-head">
-            <div className="assistant-title"><span className="assistant-mark"><Icon name="sparkles" size={19} /></span><div><strong>AI 管家</strong><small>你的時間規劃夥伴</small></div></div>
-            {messages.length > 0 && <button type="button" className="button secondary" style={{ marginLeft: "auto", marginRight: 6 }} onClick={clearChat}>清除紀錄</button>}
+            <div className="assistant-title"><span className="assistant-mark"><Icon name="sparkles" size={19} /></span><div><strong>{persona.name}</strong><small>{TONE_LABELS[persona.tone]}・嚴格 {persona.strictness}/5</small></div></div>
+            <button type="button" className="button secondary" style={{ marginLeft: "auto", marginRight: 6 }} onClick={() => { setPersonaDraft(persona); setModal("persona"); }}>人設</button>
+            {messages.length > 0 && <button type="button" className="button secondary" style={{ marginRight: 6 }} onClick={clearChat}>清除</button>}
             <button className="icon-button subtle" onClick={() => setAssistantOpen(false)} aria-label="關閉 AI 管家"><Icon name="close" size={18} /></button>
+          </div>
+          <div className="assistant-mode-bar" role="group" aria-label="讀書排程模式">
+            {(["chill", "parent"] as PlanMode[]).map((modeKey) => (
+              <button
+                key={modeKey}
+                type="button"
+                className={`mode-pill ${planMode === modeKey ? "active" : ""}`}
+                onClick={() => setPlanMode(modeKey)}
+              >
+                {PLAN_MODE_LABELS[modeKey]}
+              </button>
+            ))}
           </div>
           <div className="assistant-content">
             <div className="assistant-welcome">
               <div className="welcome-sparkle"><Icon name="sparkles" size={21} /></div>
-              <h2>嗨，{profileName}！<br />今天想安排些什麼？</h2>
-              <p>告訴我你的計畫，我會整理成排程提案；也可以說「刪除釣魚」。新增和刪除都要你確認。</p>
+              <h2>嗨，{profileName}！<br />我是{persona.name}，想安排什麼？</h2>
+              <p>支援 MCP 工具排程與考試倒數讀書計畫（{PLAN_MODE_LABELS[planMode]}），確認後才會寫入行事曆並鎖定讀書時段。</p>
               <p><strong>時段怎麼算：</strong>{PERIOD_GUIDE}。沒指定時段時，優先排 08:00 以後。</p>
             </div>
+            {mcpRecords.length > 0 && (
+              <div className="mcp-trace-card">
+                <button type="button" className="mcp-trace-toggle" onClick={() => setMcpTraceOpen((open) => !open)}>
+                  <span>MCP 工具執行紀錄（{mcpRecords.length}）</span>
+                  <span>{mcpTraceOpen ? "收合" : "展開"}</span>
+                </button>
+                {mcpTraceOpen && (
+                  <div className="mcp-trace-list">
+                    {mcpRecords.slice(0, 4).map((record) => (
+                      <div className={`mcp-trace-item ${record.isError ? "is-error" : ""}`} key={record.id}>
+                        <div className="mcp-trace-head">
+                          <code>{record.toolName}</code>
+                          <span>{record.isError ? "錯誤" : "成功"}・{record.durationMs}ms</span>
+                        </div>
+                        <div className="mcp-trace-meta">參數：{JSON.stringify(record.arguments)}</div>
+                        <div className="mcp-trace-meta">結果：{record.result.content[0]?.text ?? ""}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {messages.map((message, index) => <div className={index % 2 === 0 ? "chat-user" : "chat-assistant"} key={`${index}-${message}`}>{message}</div>)}
             {proposal && (
               <div className="proposal-card">
@@ -1460,7 +1547,10 @@ export default function Home() {
                   <div className="proposal-row" key={index}>
                     <span className="proposal-color" style={{ backgroundColor: itemColor({ ...item, id: "proposal" }, categories).color }} />
                     <div>
-                      <input aria-label="提案標題" className="proposal-input" value={item.title} onChange={(event) => updateProposal(index, { title: event.target.value })} />
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <input aria-label="提案標題" className="proposal-input" value={item.title} onChange={(event) => updateProposal(index, { title: event.target.value })} />
+                        {item.locked && <span className="lock-badge">🔒 鎖定</span>}
+                      </div>
                       <div className="proposal-fields">
                         <input aria-label="提案日期" className="proposal-input" type="date" min={todayKey} value={item.date} onChange={(event) => updateProposal(index, { date: event.target.value })} />
                         {!item.group && <select aria-label="提案類別" className="proposal-input" value={item.category} onChange={(event) => updateProposal(index, { category: event.target.value })}>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select>}
@@ -1494,6 +1584,7 @@ export default function Home() {
             <div ref={chatEndRef} />
             <div className="suggestions">
               <span>試試這樣問</span>
+              <button onClick={() => setDraft("我 12/18 要考作業系統，總共有 8 章，幫我安排讀書計畫。")}>12/18 考作業系統（8 章讀書計畫） <Icon name="arrow" size={14} /></button>
               <button onClick={() => setDraft("幫我下週三下午排 2 小時複習微積分，晚上排 1 小時打電動")}>安排本週學習與休息 <Icon name="arrow" size={14} /></button>
               <button onClick={() => setDraft("幫我找一個下週三下午的時間，安排兩小時讀書")}>幫我找一段讀書時間 <Icon name="arrow" size={14} /></button>
             </div>
@@ -1518,7 +1609,7 @@ export default function Home() {
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div className="modal-header">
-              <div><div className="modal-eyebrow">{modal === "event" ? "留一段時間給自己" : modal === "category" ? "整理你的生活節奏" : "把朋友聚在一起"}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? "編輯行程" : "新增行程") : modal === "category" ? (editingCategoryId ? "編輯類別" : "新增類別") : modal === "join" ? "加入小組" : "建立小組"}</h2></div>
+              <div><div className="modal-eyebrow">{modal === "event" ? "留一段時間給自己" : modal === "category" ? "整理你的生活節奏" : modal === "persona" ? "打造專屬時間夥伴" : "把朋友聚在一起"}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? "編輯行程" : "新增行程") : modal === "category" ? (editingCategoryId ? "編輯類別" : "新增類別") : modal === "persona" ? "自訂 AI 管家人設" : modal === "join" ? "加入小組" : "建立小組"}</h2></div>
               <button className="icon-button subtle" onClick={() => setModal(null)} aria-label="關閉"><Icon name="close" /></button>
             </div>
             {modal === "event" && (
@@ -1561,6 +1652,23 @@ export default function Home() {
                 <p className="modal-description">請朋友在他的小組按「複製邀請連結」，再貼到這裡。</p>
                 <label>邀請連結<input autoFocus value={joinLink} onChange={(event) => setJoinLink(event.target.value)} placeholder="貼上邀請連結" /></label>
                 <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">加入小組</button></div>
+              </form>
+            )}
+            {modal === "persona" && (
+              <form className="modal-form" onSubmit={savePersonaSettings}>
+                <label>管家名稱<input autoFocus value={personaDraft.name} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, name: event.target.value }))} placeholder="例如：日日管家" /></label>
+                <label>語氣風格
+                  <select value={personaDraft.tone} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, tone: event.target.value as PersonaTone }))}>
+                    {(Object.keys(TONE_LABELS) as PersonaTone[]).map((toneKey) => (
+                      <option key={toneKey} value={toneKey}>{TONE_LABELS[toneKey]}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>口頭禪<input value={personaDraft.catchphrase} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, catchphrase: event.target.value }))} placeholder="例如：日日進步一點點！" /></label>
+                <label>嚴格程度（{personaDraft.strictness} / 5）
+                  <input type="range" min={1} max={5} value={personaDraft.strictness} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, strictness: Number(event.target.value) as 1 | 2 | 3 | 4 | 5 }))} />
+                </label>
+                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存人設</button></div>
               </form>
             )}
             {modal === "group" && (

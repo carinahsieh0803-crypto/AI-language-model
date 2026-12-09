@@ -395,3 +395,15 @@ h1 { margin: 0; color: #2d2e39; font-size: clamp(24px, 2.4vw, 29px); font-weight
 .proposal-fields { display: flex; gap: 4px; }
 .button.danger { margin-right: auto; color: #bd4d53; }
 .masked-card .event-time { white-space: normal; }
+.assistant-mode-bar { display: flex; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--border); background: #faf9fd; }
+.mode-pill { flex: 1; height: 26px; border: 1px solid #e4e0f3; border-radius: 7px; background: #fff; color: #757784; font-size: 10px; font-weight: 600; cursor: pointer; }
+.mode-pill.active { border-color: #7562d9; background: #f0edfc; color: #5b47c2; }
+.mcp-trace-card { margin-top: 12px; padding: 9px 10px; border: 1px solid #e7e4f3; border-radius: 9px; background: #faf9fe; }
+.mcp-trace-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; border: 0; background: transparent; color: #6152b4; font-size: 10px; font-weight: 650; cursor: pointer; padding: 0; }
+.mcp-trace-list { display: grid; gap: 6px; margin-top: 8px; }
+.mcp-trace-item { padding: 7px 8px; border: 1px solid #eceaf4; border-radius: 7px; background: #fff; font-size: 9px; color: #676977; }
+.mcp-trace-item.is-error { border-color: #f0c9cb; background: #fff8f8; }
+.mcp-trace-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 3px; }
+.mcp-trace-head code { color: #5b47c2; font-weight: 650; }
+.mcp-trace-meta { word-break: break-all; line-height: 1.5; color: #7e808d; }
+.lock-badge { flex-shrink: 0; padding: 2px 6px; border-radius: 5px; background: #eef1ff; color: #4962d4; font-size: 9px; font-weight: 650; }
