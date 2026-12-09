@@ -882,3 +882,12 @@ h1 { margin: 0; color: #2d2e39; font-size: clamp(24px, 2.4vw, 29px); font-weight
   background: var(--surface-subtle);
   color: var(--foreground);
 }
+[data-theme="dark"] .suggestions button {
+  background: var(--surface-subtle);
+  color: var(--foreground);
+  border-color: var(--border);
+}
+[data-theme="dark"] .suggestions button:hover {
+  background: var(--lavender);
+  border-color: var(--accent);
+}

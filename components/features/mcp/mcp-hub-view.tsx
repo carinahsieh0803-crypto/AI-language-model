@@ -85,6 +85,34 @@ export function McpHubView({
     setFormOpen(true);
   }
 
+  async function handleQuickAddDemoServer() {
+    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+    const demoUrl = `${origin}/api/mcp/demo`;
+    const existing = servers.find((s) => s.url === demoUrl);
+    if (existing) {
+      await onTestServer(existing);
+      setExpandedServerId(existing.id);
+      onShowToast("已重新連線示範 MCP Server");
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const demoConfig: ExternalMcpServerConfig = {
+      id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `demo-mcp-${Date.now()}`,
+      name: "示範工具箱（Demo MCP）",
+      url: demoUrl,
+      transport: "http",
+      headers: {},
+      enabled: true,
+      requireConfirmation: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await onUpsertServer(demoConfig);
+    await onTestServer(demoConfig);
+    setExpandedServerId(demoConfig.id);
+  }
+
   function openEditForm(server: ExternalMcpServerConfig) {
     setEditingId(server.id);
     setName(server.name);
@@ -200,9 +228,14 @@ export function McpHubView({
             <h3>外部 MCP Server</h3>
             <p>支援遠端 Streamable HTTP 與 SSE 傳輸協定，透過後端 API 代理連線以避免瀏覽器 CORS 限制。</p>
           </div>
-          <button type="button" className="button primary" onClick={openNewForm}>
-            ＋ 新增 MCP Server
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="button secondary" onClick={() => void handleQuickAddDemoServer()}>
+              ⚡ 一鍵加入示範 MCP
+            </button>
+            <button type="button" className="button primary" onClick={openNewForm}>
+              ＋ 新增 MCP Server
+            </button>
+          </div>
         </div>
 
         {formOpen && (

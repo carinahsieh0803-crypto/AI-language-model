@@ -1111,9 +1111,8 @@ export default function Home() {
     }
   }
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = draft.trim();
+  async function submitPromptText(rawText: string) {
+    const text = rawText.trim();
     if (!text) return;
     setDraft("");
     setProposal(null);
@@ -1191,6 +1190,11 @@ export default function Home() {
     } finally {
       setButlerBusy(false);
     }
+  }
+
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await submitPromptText(draft);
   }
 
   function buildPlan(text: string, rejected: ButlerRequest["rejected"]) {
@@ -1863,9 +1867,9 @@ export default function Home() {
             <div ref={chatEndRef} />
             <div className="suggestions">
               <span>試試這樣問</span>
-              <button onClick={() => setDraft("我 12/18 要考作業系統，總共有 8 章，幫我安排讀書計畫。")}>12/18 考作業系統（8 章讀書計畫） <Icon name="arrow" size={14} /></button>
-              <button onClick={() => setDraft("幫我下週三下午排 2 小時複習微積分，晚上排 1 小時打電動")}>安排本週學習與休息 <Icon name="arrow" size={14} /></button>
-              <button onClick={() => setDraft("幫我找一個下週三下午的時間，安排兩小時讀書")}>幫我找一段讀書時間 <Icon name="arrow" size={14} /></button>
+              <button type="button" onClick={() => void submitPromptText("我 12/18 要考作業系統，總共有 8 章，幫我安排讀書計畫。")}>12/18 考作業系統（8 章讀書計畫） <Icon name="arrow" size={14} /></button>
+              <button type="button" onClick={() => void submitPromptText("幫我下週三下午排 2 小時複習微積分，晚上排 1 小時打電動")}>安排本週學習與休息 <Icon name="arrow" size={14} /></button>
+              <button type="button" onClick={() => void submitPromptText("幫我找一個下週三下午的時間，安排兩小時讀書")}>幫我找一段讀書時間 <Icon name="arrow" size={14} /></button>
             </div>
           </div>
           <form className="assistant-input-area" onSubmit={sendMessage}>
