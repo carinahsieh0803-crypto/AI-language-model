@@ -1,6 +1,6 @@
 # dependencies
-node_modules/
-.pnp
+/node_modules
+/.pnp
 .pnp.*
 .yarn/*
 !.yarn/patches
@@ -9,14 +9,16 @@ node_modules/
 !.yarn/versions
 
 # testing
-coverage/
+/coverage
+/playwright-report
+/test-results
 
 # next.js
-.next/
-out/
+/.next/
+/out/
 
 # production
-build/
+/build
 
 # misc
 .DS_Store
@@ -28,18 +30,10 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files
-.env*
-!.env.example
-
-# vercel
-.vercel
+# env files (keep local secrets out of git)
+.env
+.env*.local
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-
-# IDE / editors
-.idea/
-*.swp
-*.swo
