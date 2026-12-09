@@ -40,6 +40,41 @@ export type McpExecutionRecord = {
   isError: boolean;
   durationMs: number;
   timestamp: string;
+  serverId?: string;
+  serverName?: string;
+  source?: "builtin" | "external";
+};
+
+export type McpTransportType = "http" | "sse";
+
+export type ExternalMcpServerConfig = {
+  id: string;
+  name: string;
+  url: string;
+  transport: McpTransportType;
+  headers?: Record<string, string>;
+  enabled: boolean;
+  requireConfirmation: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ExternalMcpServerState = {
+  serverId: string;
+  status: "idle" | "connecting" | "connected" | "error";
+  tools: McpToolDefinition[];
+  serverInfo?: { name: string; version: string };
+  lastCheckedAt?: string;
+  errorMessage?: string;
+};
+
+export type NamespacedMcpTool = {
+  qualifiedName: string;
+  tool: McpToolDefinition;
+  source: "builtin" | "external";
+  serverId: string;
+  serverName: string;
+  requireConfirmation: boolean;
 };
 
 export type JsonRpcId = string | number | null;

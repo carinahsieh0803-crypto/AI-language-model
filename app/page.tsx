@@ -21,8 +21,30 @@ import { buildInviteLink, clearPendingInvite, getPendingInvite } from "@/lib/inv
 import { hasTimeConflict, isPastSchedule, isValidTimeRange, type TimeRange } from "@/lib/schedules";
 import { MAX_GROUP_NAME_LENGTH, validateGroupName } from "@/lib/groups";
 import { LogoutButton } from "@/components/common/logout-button";
+import { ThemeToggle } from "@/components/common/theme-toggle";
 import { CommonAvailabilityMatrix } from "@/components/features/groups/common-availability-matrix";
 import { DeleteGroupButton } from "@/components/features/groups/delete-group-button";
+import { McpHubView } from "@/components/features/mcp/mcp-hub-view";
+import {
+  McpConfirmationCard,
+  McpExecutionCardList,
+  McpStatusBadge,
+} from "@/components/features/ai-assistant/mcp-tool-cards";
+import { callExternalMcpViaProxy } from "@/lib/mcp/external";
+import {
+  loadExternalMcpServers,
+  removeExternalMcpServer,
+  upsertExternalMcpServer,
+} from "@/lib/mcp/storage";
+import type {
+  ExternalMcpServerConfig,
+  ExternalMcpServerState,
+} from "@/lib/mcp/types";
+import type {
+  ExternalServerWithTools,
+  GeminiButlerResult,
+  PendingToolConfirmation,
+} from "@/lib/ai-gemini";
 import {
   getCalendarDates,
   getDateKey,
@@ -267,7 +289,7 @@ function itemColor(item: ScheduleItem, categories: Category[], memberColors: Rec
 }
 
 export default function Home() {
-  const [mode, setMode] = useState<"personal" | "group">("personal");
+  const [mode, setMode] = useState<"personal" | "group" | "mcp">("personal");
   const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [activeGroupId, setActiveGroupId] = useState("weekend");
   const [calendarView, setCalendarView] = useState<CalendarView>("week");
@@ -312,6 +334,77 @@ export default function Home() {
   const [mcpTraceOpen, setMcpTraceOpen] = useState(true);
   const [lockedIds, setLockedIds] = useState<string[]>([]);
   const confirmedProposalSignatures = useRef(new Set<string>());
+  const [externalServers, setExternalServers] = useState<ExternalMcpServerConfig[]>([]);
+  const [serverStates, setServerStates] = useState<Record<string, ExternalMcpServerState>>({});
+  const [mcpStorageMode, setMcpStorageMode] = useState<"supabase" | "local">("local");
+  const [geminiApiKey, setGeminiApiKey] = useState("");
+  const [pendingConfirmations, setPendingConfirmations] = useState<PendingToolConfirmation[]>([]);
+  const [pendingConfirmPrompt, setPendingConfirmPrompt] = useState<string | null>(null);
+  const [butlerBusy, setButlerBusy] = useState(false);
+
+  const builtinMcpTools = useMemo(() => createRiriMcpServer().listTools().tools, []);
+
+  async function testExternalServer(server: ExternalMcpServerConfig) {
+    setServerStates((prev) => ({
+      ...prev,
+      [server.id]: {
+        serverId: server.id,
+        status: "connecting",
+        tools: prev[server.id]?.tools ?? [],
+      },
+    }));
+    try {
+      const out = await callExternalMcpViaProxy({ action: "test", server });
+      setServerStates((prev) => ({
+        ...prev,
+        [server.id]: {
+          serverId: server.id,
+          status: "connected",
+          tools: out.tools ?? [],
+          serverInfo: out.serverInfo,
+          lastCheckedAt: new Date().toISOString(),
+        },
+      }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "連線失敗";
+      setServerStates((prev) => ({
+        ...prev,
+        [server.id]: {
+          serverId: server.id,
+          status: "error",
+          tools: prev[server.id]?.tools ?? [],
+          lastCheckedAt: new Date().toISOString(),
+          errorMessage: message,
+        },
+      }));
+    }
+  }
+
+  useEffect(() => {
+    try {
+      const savedKey = window.localStorage.getItem("riri-gemini-api-key") ?? "";
+      if (savedKey) {
+        queueMicrotask(() => setGeminiApiKey(savedKey));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    let cancelled = false;
+    void loadExternalMcpServers().then(({ servers, storage }) => {
+      if (cancelled) return;
+      setExternalServers(servers);
+      setMcpStorageMode(storage);
+      for (const srv of servers) {
+        if (srv.enabled) {
+          void testExternalServer(srv);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 在同一個分頁貼上邀請連結時，只有 # 後面改變，需要重新載入才會處理
   useEffect(() => {
@@ -834,18 +927,63 @@ export default function Home() {
     showToast("小組已儲存到資料庫");
   }
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text) return;
-    setDraft("");
-    setProposal(null);
-    setDeleteCandidates(null);
+  function handleSaveGeminiApiKey(key: string) {
+    setGeminiApiKey(key);
+    try {
+      if (key) {
+        window.localStorage.setItem("riri-gemini-api-key", key);
+      } else {
+        window.localStorage.removeItem("riri-gemini-api-key");
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
 
+  async function handleUpsertExternalServer(server: ExternalMcpServerConfig) {
+    const res = await upsertExternalMcpServer(server, externalServers);
+    setExternalServers(res.servers);
+    setMcpStorageMode(res.storage);
+    showToast(`已儲存 MCP Server「${server.name}」`);
+  }
+
+  async function handleDeleteExternalServer(serverId: string) {
+    const res = await removeExternalMcpServer(serverId, externalServers);
+    setExternalServers(res.servers);
+    setMcpStorageMode(res.storage);
+    setServerStates((prev) => {
+      const next = { ...prev };
+      delete next[serverId];
+      return next;
+    });
+    showToast("已刪除外部 MCP Server");
+  }
+
+  function getEnabledExternalServersWithTools(): ExternalServerWithTools[] {
+    return externalServers
+      .filter((s) => s.enabled)
+      .map((server) => ({
+        server,
+        tools: serverStates[server.id]?.tools ?? [],
+      }))
+      .filter((entry) => entry.tools.length > 0);
+  }
+
+  async function runGeminiRequest(
+    text: string,
+    confirmedDecisions?: Record<string, boolean>,
+  ): Promise<GeminiButlerResult | null> {
     const isGroupMode = mode === "group";
-    if (isGroupMode && !activeGroup) {
-      setMessages((current) => [...current, text, "請先選擇或建立小組，我才能協調成員的共同空檔。"]);
-      return;
+    const viewDateKeys = weekDates.map(getDateKey);
+    const busyByDate: Record<string, { start: number; end: number }[][]> = {};
+    for (const dk of viewDateKeys) {
+      busyByDate[dk] = isGroupMode
+        ? getGroupBusyRanges(dk, activeGroup)
+        : [
+            calendarItems
+              .filter((item) => item.date === dk && !item.masked)
+              .map(({ start, end }) => ({ start, end })),
+          ];
     }
 
     const studySessions: StudySession[] = userItems
@@ -860,53 +998,69 @@ export default function Home() {
         locked: true,
       }));
 
-    const mcpServer = createRiriMcpServer();
-    const mcpClient = new McpClient(
-      new InProcessMcpTransport(mcpServer, () => ({
-        now: new Date(),
-        viewDateKeys: weekDates.map(getDateKey),
-        categoryNames: categories.map((item) => item.name),
-        events: userItems,
-        studySessions,
-        busyFor: (dateKey) => (
-          isGroupMode
-            ? getGroupBusyRanges(dateKey, activeGroup)
-            : [calendarItems
-              .filter((item) => item.date === dateKey && !item.masked)
-              .map(({ start, end }) => ({ start, end }))]
-        ),
-        defaultTitle: isGroupMode && isGroupScheduleShortcut(text) ? "小組會議" : undefined,
-      })),
-    );
+    try {
+      const res = await fetch("/api/ai/butler", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          apiKey: geminiApiKey || undefined,
+          message: text,
+          persona,
+          planMode,
+          context: {
+            nowIso: new Date().toISOString(),
+            viewDateKeys,
+            categoryNames: categories.map((c) => c.name),
+            busyByDate,
+            events: userItems,
+            studySessions,
+          },
+          externalServers: getEnabledExternalServersWithTools(),
+          confirmedDecisions,
+        }),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as GeminiButlerResult;
+    } catch {
+      return null;
+    }
+  }
 
-    const response = await runButlerWithMcp({
-      text,
-      mcpClient,
-      persona,
-      planMode,
-      viewDateKeys: weekDates.map(getDateKey),
-      isGroupMode,
-      activeGroupId: activeGroup?.id ?? null,
-      activeGroupName: activeGroup?.name ?? null,
-      lastAvailabilityQuery,
-    });
-
-    if (response.toolRecords.length > 0) {
-      setMcpRecords((current) => [...response.toolRecords, ...current].slice(0, 12));
+  function applyButlerOutput(
+    userText: string,
+    output: {
+      reply: string;
+      toolRecords: McpExecutionRecord[];
+      proposals?: { title: string; category: string; date: string; start: number; end: number; locked?: boolean }[];
+      deleteCandidates?: { id: string; title: string; date: string; start: number; end: number; category?: string }[];
+      availabilityResult?: {
+        dateKeys: string[];
+        durationHours: number;
+        isGroupQuery: boolean;
+        periodLabel: string;
+        slots: Array<{ date: string; start: number; end: number }>;
+      };
+    },
+    appendUserMessage: boolean,
+  ) {
+    if (output.toolRecords.length > 0) {
+      setMcpRecords((current) => [...output.toolRecords, ...current].slice(0, 12));
     }
 
-    if (response.deleteCandidates) {
-      setMessages((current) => [...current, text, response.reply]);
+    if (output.deleteCandidates) {
+      setMessages((current) =>
+        appendUserMessage ? [...current, userText, output.reply] : [...current, output.reply],
+      );
       setDeleteCandidates(
-        response.deleteCandidates.length > 0
-          ? response.deleteCandidates.map((item) => ({ ...item, category: item.category ?? "工作" }))
+        output.deleteCandidates.length > 0
+          ? output.deleteCandidates.map((item) => ({ ...item, category: item.category ?? "工作" }))
           : null,
       );
       return;
     }
 
-    if (response.availabilityResult) {
-      const av = response.availabilityResult;
+    if (output.availabilityResult) {
+      const av = output.availabilityResult;
       setLastAvailabilityQuery({
         dateKeys: av.dateKeys,
         durationHours: av.durationHours,
@@ -922,14 +1076,120 @@ export default function Home() {
             `${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
           )).join("、")
         }${av.slots.length > 8 ? `，另有 ${av.slots.length - 8} 個時段` : ""}。`;
-      setMessages((current) => [...current, text, replyText]);
+      setMessages((current) =>
+        appendUserMessage ? [...current, userText, replyText] : [...current, replyText],
+      );
       return;
     }
 
-    setMessages((current) => [...current, text, response.reply]);
-    if (response.proposals && response.proposals.length > 0) {
-      setLastRequest({ text, rejected: [] });
-      setProposal(toProposals(response.proposals));
+    setMessages((current) =>
+      appendUserMessage ? [...current, userText, output.reply] : [...current, output.reply],
+    );
+    if (output.proposals && output.proposals.length > 0) {
+      setLastRequest({ text: userText, rejected: [] });
+      setProposal(toProposals(output.proposals));
+    }
+  }
+
+  async function resolveToolConfirmation(approved: boolean) {
+    if (!pendingConfirmPrompt || pendingConfirmations.length === 0) return;
+    const decisions: Record<string, boolean> = {};
+    for (const item of pendingConfirmations) {
+      decisions[item.id] = approved;
+    }
+    const prompt = pendingConfirmPrompt;
+    setPendingConfirmations([]);
+    setPendingConfirmPrompt(null);
+    setButlerBusy(true);
+    try {
+      const geminiRes = await runGeminiRequest(prompt, decisions);
+      if (geminiRes && geminiRes.mode === "gemini") {
+        applyButlerOutput(prompt, geminiRes, false);
+      }
+    } finally {
+      setButlerBusy(false);
+    }
+  }
+
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+    setProposal(null);
+    setDeleteCandidates(null);
+    setPendingConfirmations([]);
+    setPendingConfirmPrompt(null);
+
+    const isGroupMode = mode === "group";
+    if (isGroupMode && !activeGroup) {
+      setMessages((current) => [...current, text, "請先選擇或建立小組，我才能協調成員的共同空檔。"]);
+      return;
+    }
+
+    setButlerBusy(true);
+    try {
+      const geminiRes = await runGeminiRequest(text);
+      if (geminiRes && geminiRes.mode === "confirm") {
+        if (geminiRes.toolRecords.length > 0) {
+          setMcpRecords((current) => [...geminiRes.toolRecords, ...current].slice(0, 12));
+        }
+        setMessages((current) => [...current, text, geminiRes.reply]);
+        setPendingConfirmations(geminiRes.pendingConfirmations);
+        setPendingConfirmPrompt(text);
+        return;
+      }
+      if (geminiRes && geminiRes.mode === "gemini") {
+        applyButlerOutput(text, geminiRes, true);
+        return;
+      }
+
+      const studySessions: StudySession[] = userItems
+        .filter((item) => lockedIds.includes(item.id) && !item.group && !item.masked)
+        .map((item) => ({
+          id: item.id,
+          title: item.title,
+          category: "學習",
+          dateKey: item.date,
+          start: item.start,
+          end: item.end,
+          locked: true,
+        }));
+
+      const mcpServer = createRiriMcpServer();
+      const mcpClient = new McpClient(
+        new InProcessMcpTransport(mcpServer, () => ({
+          now: new Date(),
+          viewDateKeys: weekDates.map(getDateKey),
+          categoryNames: categories.map((item) => item.name),
+          events: userItems,
+          studySessions,
+          busyFor: (dateKey) => (
+            isGroupMode
+              ? getGroupBusyRanges(dateKey, activeGroup)
+              : [calendarItems
+                .filter((item) => item.date === dateKey && !item.masked)
+                .map(({ start, end }) => ({ start, end }))]
+          ),
+          defaultTitle: isGroupMode && isGroupScheduleShortcut(text) ? "小組會議" : undefined,
+        })),
+      );
+
+      const response = await runButlerWithMcp({
+        text,
+        mcpClient,
+        persona,
+        planMode,
+        viewDateKeys: weekDates.map(getDateKey),
+        isGroupMode,
+        activeGroupId: activeGroup?.id ?? null,
+        activeGroupName: activeGroup?.name ?? null,
+        lastAvailabilityQuery,
+      });
+
+      applyButlerOutput(text, response, true);
+    } finally {
+      setButlerBusy(false);
     }
   }
 
@@ -1197,6 +1457,9 @@ export default function Home() {
           <button className={`nav-item ${mode === "group" ? "selected" : ""}`} onClick={() => setMode("group")}>
             <Icon name="users" /><span>小組模式</span><span className="nav-count">{groups.length}</span>
           </button>
+          <button className={`nav-item ${mode === "mcp" ? "selected" : ""}`} onClick={() => setMode("mcp")}>
+            <Icon name="sparkles" /><span>MCP 工具中心</span><span className="nav-count">{externalServers.length}</span>
+          </button>
         </nav>
 
         {mode === "personal" ? (
@@ -1251,8 +1514,9 @@ export default function Home() {
 
       <section className="workspace">
         <header className="topbar">
-          <div className="breadcrumb"><span>工作空間</span><Icon name="chevron" size={14} /><strong>{mode === "group" ? activeGroupName : "個人行事曆"}</strong></div>
+          <div className="breadcrumb"><span>工作空間</span><Icon name="chevron" size={14} /><strong>{mode === "mcp" ? "MCP 工具中心" : mode === "group" ? activeGroupName : "個人行事曆"}</strong></div>
           <div className="topbar-actions">
+            <ThemeToggle />
             <span className="demo-badge"><span />展示模式</span>
             <button className="icon-button top-icon" aria-label="搜尋"><Icon name="search" /></button>
             <button className="icon-button top-icon notification-button" aria-label="通知"><Icon name="bell" /><i /></button>
@@ -1265,16 +1529,32 @@ export default function Home() {
         <div className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">{mode === "group" ? "一起安排，剛剛好的相聚" : "把時間留給重要的事"}</div>
-              <h1>{mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
-              <p>{mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
+              <div className="eyebrow">{mode === "mcp" ? "Model Context Protocol" : mode === "group" ? "一起安排，剛剛好的相聚" : "把時間留給重要的事"}</div>
+              <h1>{mode === "mcp" ? "MCP 工具中心" : mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
+              <p>{mode === "mcp" ? "管理外部 HTTP / SSE MCP Server 與 Gemini API 金鑰，讓 AI 管家動態呼叫跨平台工具。" : mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
             </div>
             <div className="heading-buttons">
               {mode === "group" && activeGroup && <DeleteGroupButton key={activeGroup.id} groupId={activeGroup.id} groupName={activeGroup.name} />}
               {mode === "group" && activeGroup && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />複製邀請連結</button>}
-              {(mode === "personal" || activeGroup) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />新增行程</button>}
+              {(mode === "personal" || (mode === "group" && activeGroup)) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />新增行程</button>}
             </div>
           </div>
+
+          {mode === "mcp" ? (
+            <McpHubView
+              servers={externalServers}
+              serverStates={serverStates}
+              builtinTools={builtinMcpTools}
+              storageMode={mcpStorageMode}
+              geminiApiKey={geminiApiKey}
+              onSaveGeminiApiKey={handleSaveGeminiApiKey}
+              onUpsertServer={handleUpsertExternalServer}
+              onDeleteServer={handleDeleteExternalServer}
+              onTestServer={testExternalServer}
+              onShowToast={showToast}
+            />
+          ) : (
+          <>
 
           <div className="calendar-toolbar">
             <div className="view-switch" aria-label="行事曆檢視">
@@ -1486,6 +1766,8 @@ export default function Home() {
           </div>
           </>
           )}
+          </>
+          )}
         </div>
       </section>
 
@@ -1509,6 +1791,15 @@ export default function Home() {
               </button>
             ))}
           </div>
+          <McpStatusBadge
+            connectedCount={externalServers.filter((s) => s.enabled && serverStates[s.id]?.status === "connected").length}
+            totalToolCount={
+              builtinMcpTools.length +
+              externalServers.reduce((sum, s) => sum + (s.enabled ? (serverStates[s.id]?.tools.length ?? 0) : 0), 0)
+            }
+            hasGeminiKey={Boolean(geminiApiKey)}
+            onOpenHub={() => setMode("mcp")}
+          />
           <div className="assistant-content">
             <div className="assistant-welcome">
               <div className="welcome-sparkle"><Icon name="sparkles" size={21} /></div>
@@ -1516,29 +1807,17 @@ export default function Home() {
               <p>支援 MCP 工具排程與考試倒數讀書計畫（{PLAN_MODE_LABELS[planMode]}），確認後才會寫入行事曆並鎖定讀書時段。</p>
               <p><strong>時段怎麼算：</strong>{PERIOD_GUIDE}。沒指定時段時，優先排 08:00 以後。</p>
             </div>
-            {mcpRecords.length > 0 && (
-              <div className="mcp-trace-card">
-                <button type="button" className="mcp-trace-toggle" onClick={() => setMcpTraceOpen((open) => !open)}>
-                  <span>MCP 工具執行紀錄（{mcpRecords.length}）</span>
-                  <span>{mcpTraceOpen ? "收合" : "展開"}</span>
-                </button>
-                {mcpTraceOpen && (
-                  <div className="mcp-trace-list">
-                    {mcpRecords.slice(0, 4).map((record) => (
-                      <div className={`mcp-trace-item ${record.isError ? "is-error" : ""}`} key={record.id}>
-                        <div className="mcp-trace-head">
-                          <code>{record.toolName}</code>
-                          <span>{record.isError ? "錯誤" : "成功"}・{record.durationMs}ms</span>
-                        </div>
-                        <div className="mcp-trace-meta">參數：{JSON.stringify(record.arguments)}</div>
-                        <div className="mcp-trace-meta">結果：{record.result.content[0]?.text ?? ""}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+            <McpExecutionCardList
+              records={mcpRecords}
+              open={mcpTraceOpen}
+              onToggle={() => setMcpTraceOpen((open) => !open)}
+            />
             {messages.map((message, index) => <div className={index % 2 === 0 ? "chat-user" : "chat-assistant"} key={`${index}-${message}`}>{message}</div>)}
+            <McpConfirmationCard
+              confirmations={pendingConfirmations}
+              busy={butlerBusy}
+              onResolve={resolveToolConfirmation}
+            />
             {proposal && (
               <div className="proposal-card">
                 <div className="proposal-heading"><span><Icon name="sparkles" size={16} />排程提案</span><button onClick={() => setProposal(null)} aria-label="取消提案"><Icon name="close" size={15} /></button></div>
