@@ -97,9 +97,9 @@ type AvailabilityQuery = {
 };
 
 const initialCategories: Category[] = [
-  { id: "study", name: "學習", color: "#5577ec", softColor: "#edf0ff" },
-  { id: "work", name: "工作", color: "#cf8a2e", softColor: "#fff3df" },
-  { id: "fun", name: "娛樂", color: "#48a77a", softColor: "#e5f5ec" },
+  { id: "study", name: "學習", color: "#82a99a", softColor: "#eaf2ee" },
+  { id: "work", name: "工作", color: "#beb9a8", softColor: "#f2f1eb" },
+  { id: "fun", name: "娛樂", color: "#8ba7b7", softColor: "#edf2f5" },
 ];
 
 type SeedScheduleItem = Omit<ScheduleItem, "date"> & { weekday: number };
@@ -124,7 +124,23 @@ const weekdays = ["週一", "週二", "週三", "週四", "週五", "週六", "�
 const DAY_START = 6;
 const HOUR_HEIGHT = 66;
 const hours = Array.from({ length: 24 - DAY_START }, (_, index) => index + DAY_START);
-const palette = ["#5577ec", "#cf8a2e", "#48a77a", "#b16bd4", "#e36c83", "#4c9caa"];
+type PaletteScheme = "pink" | "blue";
+const categoryPalette = ["#6c9f91", "#82a99a", "#8ba7b7", "#a5b5aa", "#beb9a8", "#c8b39d", "#a9a7b5"];
+const pinkMemberPalette = ["#84a5d7", "#95a3da", "#a89fda", "#ba9fd5", "#cd9fcb", "#dba0c2", "#e5afc5"];
+
+function getPaletteScheme(): PaletteScheme {
+  return document.documentElement.getAttribute("data-palette") === "blue" ? "blue" : "pink";
+}
+
+function getServerPaletteScheme(): PaletteScheme {
+  return "pink";
+}
+
+function subscribeToPaletteScheme(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-palette"] });
+  return () => observer.disconnect();
+}
 
 function Icon({
   name,
@@ -278,17 +294,19 @@ function layoutLanes(dayItems: ScheduleItem[]) {
 
 function itemColor(item: ScheduleItem, categories: Category[], memberColors: Record<string, string> = {}) {
   if (item.masked) {
-    const color = memberColors[item.ownerId ?? ""] ?? "#8a8e98";
+    const color = memberColors[item.ownerId ?? ""] ?? "#c2c0b7";
     return { color, softColor: `${color}33` };
   }
-  if (item.group) return { color: "#a476c6", softColor: "#f4ebfa" };
+  if (item.group) return { color: "#dfc1bf", softColor: "#f8eff0" };
   return categories.find((category) => category.name === item.category) ?? {
-    color: "#5577ec",
-    softColor: "#edf0ff",
+    color: "#6bbd9f",
+    softColor: "#eaf5ef",
   };
 }
 
 export default function Home() {
+  const paletteScheme = useSyncExternalStore(subscribeToPaletteScheme, getPaletteScheme, getServerPaletteScheme);
+  const memberPalette = paletteScheme === "pink" ? pinkMemberPalette : categoryPalette;
   const [mode, setMode] = useState<"personal" | "group" | "mcp">("personal");
   const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [activeGroupId, setActiveGroupId] = useState("weekend");
@@ -313,7 +331,7 @@ export default function Home() {
   const [eventStart, setEventStart] = useState("09:00");
   const [eventEnd, setEventEnd] = useState("10:00");
   const [categoryName, setCategoryName] = useState("");
-  const [categoryColor, setCategoryColor] = useState(palette[3]);
+  const [categoryColor, setCategoryColor] = useState(categoryPalette[3]);
   const [groupName, setGroupName] = useState("");
   const [joinLink, setJoinLink] = useState("");
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
@@ -442,9 +460,9 @@ export default function Home() {
         : authData.user.email?.split("@")[0] ?? "使用者";
       setProfileName(displayName);
       const defaults = [
-        { owner_id: userId, name: "學習", color: "#5577ec", is_default: true },
-        { owner_id: userId, name: "工作", color: "#cf8a2e", is_default: true },
-        { owner_id: userId, name: "娛樂", color: "#48a77a", is_default: true },
+        { owner_id: userId, name: "學習", color: "#82a99a", is_default: true },
+        { owner_id: userId, name: "工作", color: "#beb9a8", is_default: true },
+        { owner_id: userId, name: "娛樂", color: "#8ba7b7", is_default: true },
       ];
       let { data: categoryRows, error: categoryError } = await supabase
         .from("categories").select("id, name, color, is_default").eq("owner_id", userId).order("created_at");
@@ -463,10 +481,18 @@ export default function Home() {
       if (categoryError) {
         showToast(`讀取類別失敗：${categoryError.message}`);
       } else {
-        const loadedCategories = (categoryRows ?? []).map((row) => ({
-          id: row.id, name: row.name, color: row.color,
-          softColor: `${row.color}1c`,
-        }));
+        const loadedCategories = (categoryRows ?? []).map((row) => {
+          const defaultCategory = row.is_default
+            ? initialCategories.find((category) => category.name === row.name)
+            : undefined;
+          const color = defaultCategory?.color ?? row.color;
+          return {
+            id: row.id,
+            name: row.name,
+            color,
+            softColor: defaultCategory?.softColor ?? `${color}1c`,
+          };
+        });
         setCategories(loadedCategories);
         setVisibleCategories(loadedCategories.map((item) => item.name));
         if (loadedCategories.length) setEventCategory(loadedCategories[0].name);
@@ -624,7 +650,7 @@ export default function Home() {
   const activeGroupName = activeGroup?.name ?? "小組模式";
   const memberColors: Record<string, string> = Object.fromEntries(
     [...(activeGroup?.members ?? [])].sort((left, right) => left.id.localeCompare(right.id))
-      .map((member, index) => [member.id, chosenColors[member.id] ?? palette[index % palette.length]]),
+      .map((member, index) => [member.id, chosenColors[member.id] ?? memberPalette[index % memberPalette.length]]),
   );
   function memberName(id?: string) {
     return activeGroup?.members.find((member) => member.id === id)?.name ?? "成員";
@@ -727,7 +753,7 @@ export default function Home() {
   function openCategoryModal(category?: Category) {
     setEditingCategoryId(category?.id ?? null);
     setCategoryName(category?.name ?? "");
-    setCategoryColor(category?.color ?? palette[3]);
+    setCategoryColor(category?.color ?? categoryPalette[3]);
     setModal("category");
   }
 
@@ -1655,8 +1681,8 @@ export default function Home() {
                     width: "auto",
                     minWidth: 58,
                     height: 28,
-                    background: shareBusy ? "#6c9b83" : "#e5e7eb",
-                    color: shareBusy ? "#fff" : "#555",
+                    background: shareBusy ? "var(--group-share-active, #6c9b83)" : "var(--group-share-inactive, #e5e7eb)",
+                    color: shareBusy ? "var(--group-share-active-color, #fff)" : "var(--group-share-inactive-color, #555)",
                     border: "none",
                     cursor: "pointer",
                     fontSize: 11,
@@ -1667,7 +1693,7 @@ export default function Home() {
               </div>
               <div aria-label="我的顏色" style={{ display: "flex", alignItems: "center", gap: 9 }}>
                 <span style={{ fontSize: 10 }}>我的顏色</span>
-                {palette.map((color) => <button type="button" key={color} aria-label={`我的顏色 ${color}`} aria-pressed={memberColors[currentUserId] === color} className={`color-choice ${memberColors[currentUserId] === color ? "color-selected" : ""}`} style={{ backgroundColor: color, width: 20, height: 20 }} onClick={() => chooseMyColor(color)} />)}
+                {memberPalette.map((color) => <button type="button" key={color} aria-label={`我的顏色 ${color}`} aria-pressed={memberColors[currentUserId] === color} className={`color-choice ${memberColors[currentUserId] === color ? "color-selected" : ""}`} style={{ backgroundColor: color, width: 20, height: 20 }} onClick={() => chooseMyColor(color)} />)}
               </div>
             </section>
           )}
@@ -1926,7 +1952,7 @@ export default function Home() {
               <form className="modal-form" onSubmit={saveCategory}>
                 <label>類別名稱<input autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="例如：運動、社團" /></label>
                 <div className="color-picker-label">選擇代表色彩</div>
-                <div className="color-picker">{palette.map((color) => <button type="button" aria-label={`選擇色彩 ${color}`} aria-pressed={categoryColor === color} className={`color-choice ${categoryColor === color ? "color-selected" : ""}`} style={{ backgroundColor: color }} onClick={() => setCategoryColor(color)} key={color} />)}</div>
+                <div className="color-picker">{categoryPalette.map((color) => <button type="button" aria-label={`選擇色彩 ${color}`} aria-pressed={categoryColor === color} className={`color-choice ${categoryColor === color ? "color-selected" : ""}`} style={{ backgroundColor: color }} onClick={() => setCategoryColor(color)} key={color} />)}</div>
                 <div className="modal-actions">{editingCategoryId && <button type="button" className="button secondary danger" onClick={deleteCategory}>刪除類別</button>}<button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存類別</button></div>
               </form>
             )}

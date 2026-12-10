@@ -4,6 +4,7 @@ import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 import { createClient } from "../../lib/supabase/client";
 import { rememberInviteFromUrl } from "../../lib/invite";
+import { ThemeToggle } from "../../components/common/theme-toggle";
 
 type AuthMode = "login" | "register";
 type FieldErrors = {
@@ -103,6 +104,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
 
   return (
     <main className="auth-page">
+      <ThemeToggle />
       <section className="auth-card" aria-labelledby="auth-title">
         <Link className="auth-brand" href="/" aria-label="日日示範行事曆">
           <span className="auth-brand-mark" aria-hidden="true">日</span>
