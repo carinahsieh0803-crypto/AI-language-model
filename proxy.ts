@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
+import { SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL } from "./lib/supabase/config";
 
 // 先用 getClaims() 驗證 session；若失敗（例如專案仍使用舊式 HS256 JWT 密鑰，
 // 或 JWKS 無法取得），改向 Supabase Auth 伺服器以 getUser() 驗證，避免登入成功後
@@ -30,8 +31,8 @@ async function isSessionValid(
 export async function proxy(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    SUPABASE_URL,
+    SUPABASE_PUBLISHABLE_KEY,
     {
       cookies: {
         getAll() {

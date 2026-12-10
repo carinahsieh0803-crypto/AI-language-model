@@ -14,8 +14,8 @@
 
 ## 安裝與啟動
 1. 解壓縮此資料夾。
-2. 將你原本專案的 `.env.local` 複製到此資料夾根目錄。
-3. 確認包含 `NEXT_PUBLIC_SUPABASE_URL` 與 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`。不要把 service_role/secret key 放在 NEXT_PUBLIC 變數。
+2. 沿用專案預設 Supabase 專案時，不需要額外設定環境變數；要改用自己的 Supabase 專案時，在根目錄建立 `.env.local`。
+3. 自訂設定需包含 `NEXT_PUBLIC_SUPABASE_URL` 與 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`。不要把 service_role/secret key 放在 NEXT_PUBLIC 變數。
 4. 在專案資料夾執行 `npm install`。
 5. 執行 `npm run dev`，開啟終端機顯示的本機網址。
 
