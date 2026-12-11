@@ -27,7 +27,6 @@ import { CommonAvailabilityMatrix } from "@/components/features/groups/common-av
 import { DeleteGroupButton } from "@/components/features/groups/delete-group-button";
 import { McpHubView } from "@/components/features/mcp/mcp-hub-view";
 import {
-  McpConfirmationCard,
   McpExecutionCardList,
   McpStatusBadge,
 } from "@/components/features/ai-assistant/mcp-tool-cards";
@@ -40,12 +39,8 @@ import {
 import type {
   ExternalMcpServerConfig,
   ExternalMcpServerState,
+  McpToolDefinition,
 } from "@/lib/mcp/types";
-import type {
-  ExternalServerWithTools,
-  GeminiButlerResult,
-  PendingToolConfirmation,
-} from "@/lib/ai-gemini";
 import {
   getCalendarDates,
   getDateKey,
@@ -356,10 +351,6 @@ export default function Home() {
   const [externalServers, setExternalServers] = useState<ExternalMcpServerConfig[]>([]);
   const [serverStates, setServerStates] = useState<Record<string, ExternalMcpServerState>>({});
   const [mcpStorageMode, setMcpStorageMode] = useState<"supabase" | "local">("local");
-  const [geminiApiKey, setGeminiApiKey] = useState("");
-  const [pendingConfirmations, setPendingConfirmations] = useState<PendingToolConfirmation[]>([]);
-  const [pendingConfirmPrompt, setPendingConfirmPrompt] = useState<string | null>(null);
-  const [butlerBusy, setButlerBusy] = useState(false);
 
   const builtinMcpTools = useMemo(() => createRiriMcpServer().listTools().tools, []);
 
@@ -400,15 +391,6 @@ export default function Home() {
   }
 
   useEffect(() => {
-    try {
-      const savedKey = window.localStorage.getItem("riri-gemini-api-key") ?? "";
-      if (savedKey) {
-        queueMicrotask(() => setGeminiApiKey(savedKey));
-      }
-    } catch {
-      // Ignore storage errors
-    }
-
     let cancelled = false;
     void loadExternalMcpServers().then(async ({ servers, storage }) => {
       if (cancelled) return;
@@ -977,19 +959,6 @@ export default function Home() {
     showToast("小組已儲存到資料庫");
   }
 
-  function handleSaveGeminiApiKey(key: string) {
-    setGeminiApiKey(key);
-    try {
-      if (key) {
-        window.localStorage.setItem("riri-gemini-api-key", key);
-      } else {
-        window.localStorage.removeItem("riri-gemini-api-key");
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }
-
   async function handleUpsertExternalServer(server: ExternalMcpServerConfig) {
     const res = await upsertExternalMcpServer(server, externalServers);
     setExternalServers(res.servers);
@@ -1009,7 +978,10 @@ export default function Home() {
     showToast("已刪除外部 MCP Server");
   }
 
-  function getEnabledExternalServersWithTools(): ExternalServerWithTools[] {
+  function getEnabledExternalServersWithTools(): Array<{
+    server: ExternalMcpServerConfig;
+    tools: McpToolDefinition[];
+  }> {
     return externalServers
       .filter((s) => s.enabled)
       .map((server) => ({
@@ -1017,63 +989,6 @@ export default function Home() {
         tools: serverStates[server.id]?.tools ?? [],
       }))
       .filter((entry) => entry.tools.length > 0);
-  }
-
-  async function runGeminiRequest(
-    text: string,
-    confirmedDecisions?: Record<string, boolean>,
-  ): Promise<GeminiButlerResult | null> {
-    const isGroupMode = mode === "group";
-    const viewDateKeys = weekDates.map(getDateKey);
-    const busyByDate: Record<string, { start: number; end: number }[][]> = {};
-    for (const dk of viewDateKeys) {
-      busyByDate[dk] = isGroupMode
-        ? getGroupBusyRanges(dk, activeGroup)
-        : [
-            calendarItems
-              .filter((item) => item.date === dk && !item.masked)
-              .map(({ start, end }) => ({ start, end })),
-          ];
-    }
-
-    const studySessions: StudySession[] = userItems
-      .filter((item) => lockedIds.includes(item.id) && !item.group && !item.masked)
-      .map((item) => ({
-        id: item.id,
-        title: item.title,
-        category: "學習",
-        dateKey: item.date,
-        start: item.start,
-        end: item.end,
-        locked: true,
-      }));
-
-    try {
-      const res = await fetch("/api/ai/butler", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          apiKey: geminiApiKey || undefined,
-          message: text,
-          persona,
-          planMode,
-          context: {
-            nowIso: new Date().toISOString(),
-            viewDateKeys,
-            categoryNames: categories.map((c) => c.name),
-            busyByDate,
-            events: userItems,
-            studySessions,
-          },
-          externalServers: getEnabledExternalServersWithTools(),
-          confirmedDecisions,
-        }),
-      });
-      if (!res.ok) return null;
-      return (await res.json()) as GeminiButlerResult;
-    } catch {
-      return null;
-    }
   }
 
   function applyButlerOutput(
@@ -1141,34 +1056,12 @@ export default function Home() {
     }
   }
 
-  async function resolveToolConfirmation(approved: boolean) {
-    if (!pendingConfirmPrompt || pendingConfirmations.length === 0) return;
-    const decisions: Record<string, boolean> = {};
-    for (const item of pendingConfirmations) {
-      decisions[item.id] = approved;
-    }
-    const prompt = pendingConfirmPrompt;
-    setPendingConfirmations([]);
-    setPendingConfirmPrompt(null);
-    setButlerBusy(true);
-    try {
-      const geminiRes = await runGeminiRequest(prompt, decisions);
-      if (geminiRes && geminiRes.mode === "gemini") {
-        applyButlerOutput(prompt, geminiRes, false);
-      }
-    } finally {
-      setButlerBusy(false);
-    }
-  }
-
   async function submitPromptText(rawText: string) {
     const text = rawText.trim();
     if (!text) return;
     setDraft("");
     setProposal(null);
     setDeleteCandidates(null);
-    setPendingConfirmations([]);
-    setPendingConfirmPrompt(null);
 
     const isGroupMode = mode === "group";
     if (isGroupMode && !activeGroup) {
@@ -1176,24 +1069,8 @@ export default function Home() {
       return;
     }
 
-    setButlerBusy(true);
     try {
-      const geminiRes = await runGeminiRequest(text);
-      if (geminiRes && geminiRes.mode === "confirm") {
-        if (geminiRes.toolRecords.length > 0) {
-          setMcpRecords((current) => [...geminiRes.toolRecords, ...current].slice(0, 12));
-        }
-        setMessages((current) => [...current, text, geminiRes.reply]);
-        setPendingConfirmations(geminiRes.pendingConfirmations);
-        setPendingConfirmPrompt(text);
-        return;
-      }
-      if (geminiRes && geminiRes.mode === "gemini") {
-        applyButlerOutput(text, geminiRes, true);
-        return;
-      }
-
-      // 無 Gemini API Key 時，若指令符合已連線外部 MCP 工具（天氣／番茄鐘／拆解任務），直接透過 Proxy 呼叫
+      // 若指令符合已連線外部 MCP 工具（天氣／番茄鐘／拆解任務），直接透過 MCP Proxy 呼叫
       const connectedExternal = getEnabledExternalServersWithTools();
       let matchedExternal: {
         server: ExternalMcpServerConfig;
@@ -1318,8 +1195,8 @@ export default function Home() {
       });
 
       applyButlerOutput(text, response, true);
-    } finally {
-      setButlerBusy(false);
+    } catch {
+      showToast("執行 MCP 工具時發生錯誤");
     }
   }
 
@@ -1746,8 +1623,6 @@ export default function Home() {
               serverStates={serverStates}
               builtinTools={builtinMcpTools}
               storageMode={mcpStorageMode}
-              geminiApiKey={geminiApiKey}
-              onSaveGeminiApiKey={handleSaveGeminiApiKey}
               onUpsertServer={handleUpsertExternalServer}
               onDeleteServer={handleDeleteExternalServer}
               onTestServer={testExternalServer}
@@ -2001,7 +1876,6 @@ export default function Home() {
               builtinMcpTools.length +
               externalServers.reduce((sum, s) => sum + (s.enabled ? (serverStates[s.id]?.tools.length ?? 0) : 0), 0)
             }
-            hasGeminiKey={Boolean(geminiApiKey)}
             onOpenHub={() => setMode("mcp")}
           />
           <div className="assistant-content">
@@ -2017,11 +1891,6 @@ export default function Home() {
               onToggle={() => setMcpTraceOpen((open) => !open)}
             />
             {messages.map((message, index) => <div className={index % 2 === 0 ? "chat-user" : "chat-assistant"} key={`${index}-${message}`}>{message}</div>)}
-            <McpConfirmationCard
-              confirmations={pendingConfirmations}
-              busy={butlerBusy}
-              onResolve={resolveToolConfirmation}
-            />
             {proposal && (
               <div className="proposal-card">
                 <div className="proposal-heading"><span><Icon name="sparkles" size={16} />排程提案</span><button onClick={() => setProposal(null)} aria-label="取消提案"><Icon name="close" size={15} /></button></div>
