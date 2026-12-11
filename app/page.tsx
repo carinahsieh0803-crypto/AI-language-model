@@ -32,7 +32,7 @@ import {
   type PersonaTone,
   type SavedAiPersona,
 } from "@/lib/ai-persona";
-import { PLAN_MODE_LABELS, type PlanMode, type StudySession } from "@/lib/study-plan";
+import { type PlanMode, type StudySession } from "@/lib/study-plan";
 import { PERIOD_GUIDE, planFromMessage } from "@/lib/ai-butler";
 import { buildInviteLink, clearPendingInvite, getPendingInvite } from "@/lib/invite";
 import { hasTimeConflict, isPastSchedule, isValidTimeRange, type TimeRange } from "@/lib/schedules";
@@ -567,10 +567,11 @@ export default function Home() {
   const [chosenColors, setChosenColors] = useState<Record<string, string>>({});
   const [commonAvailabilityOpen, setCommonAvailabilityOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState("");
-  const [planMode, setPlanMode] = useState<PlanMode>("chill");
+  const planMode: PlanMode = "chill";
   const [personaStore, setPersonaStore] = useState<PersonaStore>(() => createDefaultPersonaStore());
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
   const [personaDraft, setPersonaDraft] = useState<AiPersona>(DEFAULT_AI_PERSONA);
+  const [personaView, setPersonaView] = useState<"picker" | "form">("picker");
   const [renameGroupName, setRenameGroupName] = useState("");
   const persona = useMemo(
     () => personaStore.personas.find((p) => p.id === personaStore.activeId) ?? personaStore.personas[0] ?? DEFAULT_AI_PERSONA,
@@ -1287,7 +1288,7 @@ export default function Home() {
     });
     setMcpRecords((current) => [record, ...current].slice(0, 12));
 
-    const summaryText = t("x.studySummary", { subject, date: studyExamDate, detail: isCount ? t("x.chaptersCount", { n: chapterCount ?? 0 }) : topics.join(t("list.sep")), mode: PLAN_MODE_LABELS[planMode] });
+    const summaryText = t("x.studySummary", { subject, date: studyExamDate, detail: isCount ? t("x.chaptersCount", { n: chapterCount ?? 0 }) : topics.join(t("list.sep")), persona: persona.name });
     if (result.isError) {
       setMessages((current) => [...current, summaryText, result.content[0]?.text ?? t("x.studyFail")]);
       return;
@@ -1629,19 +1630,10 @@ export default function Home() {
     showToast(t("x.bulkDone", { n: deletedIds.size }));
   }
 
-  function clearChat() {
-    if (!window.confirm(t("confirm.clearChat"))) return;
-    try {
-      window.localStorage.removeItem(chatStorageKey(currentUserId));
-    } catch {
-      // 忽略無法存取瀏覽器儲存空間的情況
-    }
-    setMessages([]);
-    setMcpRecords([]);
-    setProposal(null);
-    setDeleteCandidates(null);
-    setLastRequest(null);
-    setLastAvailabilityQuery(null);
+  function openPersonaPicker() {
+    setEditingPersonaId(null);
+    setPersonaView("picker");
+    setModal("persona");
   }
 
   function selectPersona(personaId: string) {
@@ -1651,11 +1643,13 @@ export default function Home() {
     if (chosen) {
       showToast(t("x.personaSwitched", { name: chosen.name }));
     }
+    setModal(null);
   }
 
   function startNewPersonaDraft() {
     setEditingPersonaId(null);
     setPersonaDraft({ name: "", tone: "warm", catchphrase: "", strictness: 3, description: "" });
+    setPersonaView("form");
   }
 
   function editSavedPersona(target: SavedAiPersona) {
@@ -1666,6 +1660,15 @@ export default function Home() {
       catchphrase: target.catchphrase,
       strictness: target.strictness,
       description: target.description ?? "",
+    });
+    setPersonaView("form");
+  }
+
+  function removeProposal(index: number) {
+    setProposal((current) => {
+      if (!current) return null;
+      const remaining = current.filter((_, position) => position !== index);
+      return remaining.length > 0 ? remaining : null;
     });
   }
 
@@ -2104,25 +2107,25 @@ export default function Home() {
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={() => { startNewPersonaDraft(); setModal("persona"); }}>{t("ai.persona")}</button>
-              {messages.length > 0 && <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={clearChat}>{t("ai.clear")}</button>}
+              <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={openPersonaPicker}>{t("ai.persona")}</button>
               <button className="icon-button subtle" onClick={() => setAssistantOpen(false)} aria-label={t("ai.close")}><Icon name="close" size={18} /></button>
             </div>
           </div>
-          <div className="assistant-mode-bar" style={{ justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontSize: 11, fontWeight: 650, color: "var(--accent, #5b47c2)" }}>
-              {t("x.currentPersona", { name: persona.name })}
-            </span>
-            <button type="button" className="button secondary" style={{ height: 24, padding: "0 8px", fontSize: 10, whiteSpace: "nowrap" }} onClick={() => { startNewPersonaDraft(); setModal("persona"); }}>
-              {t("x.switchManage")}
-            </button>
-          </div>
+          <button
+            type="button"
+            className="assistant-persona-current"
+            aria-label={t("x.currentPersona", { name: persona.name })}
+            aria-haspopup="dialog"
+            onClick={openPersonaPicker}
+          >
+            {persona.name}
+          </button>
           <div className="assistant-content">
             <div className="assistant-welcome">
               <div className="welcome-sparkle"><Icon name="sparkles" size={21} /></div>
               <h2>{t("ai.greet", { name: userName })}<br />{t("ai.intro", { persona: persona.name })}</h2>
               <p><strong>{t("x.todayLabel")}</strong>{t("x.todayLine", { date: dateLabel(parseDateKey(todayKey)), wd: weekdayLabel(parseDateKey(todayKey)) })}</p>
-              <p>{t("ai.welcomeBody", { mode: PLAN_MODE_LABELS[planMode] })}</p>
+              <p>{t("ai.welcomeBody")}</p>
               <p><strong>{t("ai.periodTitle")}</strong>{PERIOD_GUIDE}{t("ai.periodTail")}</p>
             </div>
             <McpExecutionCardList
@@ -2159,6 +2162,14 @@ export default function Home() {
                       </div>
                       <small>{item.date ? weekdayLabel(parseDateKey(item.date)) : ""}・{item.date && hasProposalConflict(item) ? t("proposal.conflict") : t("proposal.ok")}</small>
                     </div>
+                    <button
+                      type="button"
+                      className="proposal-remove"
+                      aria-label={t("proposal.removeItem", { n: index + 1 })}
+                      onClick={() => removeProposal(index)}
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
                   </div>
                 ))}
                 <div className="proposal-actions"><button className="proposal-cancel" onClick={() => setProposal(null)}>{t("proposal.cancel")}</button><button className="proposal-cancel" onClick={suggestAnother}>{t("proposal.another")}</button><button className="proposal-confirm" onClick={confirmProposal}><Icon name="check" size={15} />{t("proposal.confirm")}</button></div>
@@ -2205,9 +2216,10 @@ export default function Home() {
                         <option value={2}>{t("x.perSession", { n: 2 })}</option>
                         <option value={3}>{t("x.perSession", { n: 3 })}</option>
                       </select>
-                      <select aria-label={t("x.planModeAria")} className="proposal-input" value={planMode} onChange={(e) => setPlanMode(e.target.value as PlanMode)}>
-                        <option value="chill">爽爽模式</option>
-                        <option value="parent">爸媽模式</option>
+                      <select aria-label={t("ai.persona")} className="proposal-input" value={personaStore.activeId} onChange={(e) => selectPersona(e.target.value)}>
+                        {personaStore.personas.map((item) => (
+                          <option key={item.id} value={item.id}>{item.name}</option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -2315,7 +2327,7 @@ export default function Home() {
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div className="modal-header">
-              <div><div className="modal-eyebrow">{modal === "event" ? t("modal.event.eyebrow") : modal === "category" ? t("modal.category.eyebrow") : modal === "persona" ? t("modal.persona.eyebrow") : modal === "rename-group" ? t("x.renameEyebrow") : t("modal.group.eyebrow")}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? t("modal.event.edit") : t("modal.event.new")) : modal === "category" ? (editingCategoryId ? t("modal.category.edit") : t("modal.category.new")) : modal === "persona" ? t("x.pModalTitle") : modal === "rename-group" ? t("x.renameTitle") : modal === "join" ? t("modal.join.title") : t("modal.group.title")}</h2></div>
+              <div><div className="modal-eyebrow">{modal === "event" ? t("modal.event.eyebrow") : modal === "category" ? t("modal.category.eyebrow") : modal === "persona" ? t("modal.persona.eyebrow") : modal === "rename-group" ? t("x.renameEyebrow") : t("modal.group.eyebrow")}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? t("modal.event.edit") : t("modal.event.new")) : modal === "category" ? (editingCategoryId ? t("modal.category.edit") : t("modal.category.new")) : modal === "persona" ? (personaView === "form" ? (editingPersonaId ? t("x.pEdit") : t("x.pNew")) : t("x.pPickerTitle")) : modal === "rename-group" ? t("x.renameTitle") : modal === "join" ? t("modal.join.title") : t("modal.group.title")}</h2></div>
               <button className="icon-button subtle" onClick={() => setModal(null)} aria-label={t("common.close")}><Icon name="close" /></button>
             </div>
             {modal === "event" && (
@@ -2367,6 +2379,7 @@ export default function Home() {
               </form>
             )}
             {modal === "persona" && (
+              personaView === "form" ? (
               <div className="modal-form" style={{ gap: 14 }}>
                 <form className="modal-form" onSubmit={savePersonaSettings}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -2434,36 +2447,42 @@ export default function Home() {
                     <button type="submit" className="button primary">{editingPersonaId ? t("x.pUpdate") : t("x.pAdd")}</button>
                   </div>
                 </form>
-
-                <div style={{ display: "grid", gap: 8, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
-                  <strong style={{ fontSize: 13 }}>{t("x.pListTitle")}</strong>
-                  <div style={{ display: "grid", gap: 6, maxHeight: 165, overflowY: "auto" }}>
+              </div>
+              ) : (
+                <div className="persona-picker">
+                  <div className="persona-picker-actions">
+                    <button type="button" className="button primary" onClick={startNewPersonaDraft}>{t("x.pAddNew")}</button>
+                  </div>
+                  <div className="persona-picker-list">
                     {personaStore.personas.map((item) => {
                       const isActive = item.id === personaStore.activeId;
                       return (
                         <div key={item.id} className={`persona-list-item ${isActive ? "is-active" : ""}`}>
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                              <strong style={{ fontSize: 12 }}>{item.name}</strong>
-                              {item.isDefault && <span style={{ fontSize: 9, color: "#888895" }}>{t("x.pBuiltin")}</span>}
+                          <button
+                            type="button"
+                            className="persona-picker-select"
+                            aria-label={`${t("x.pChoose")} ${item.name}`}
+                            onClick={() => selectPersona(item.id)}
+                          >
+                            <span className="persona-picker-name">
+                              <strong>{item.name}</strong>
+                              {item.isDefault && <span>{t("x.pBuiltin")}</span>}
                               {isActive && <span className="persona-active-badge">{t("x.pActive")}</span>}
-                            </div>
-                            <small style={{ color: "#7e808d", fontSize: 10 }}>
-                              {t("ai.strict", { tone: TONE_LABELS[item.tone], n: item.strictness })}{item.description ? `・${item.description}` : ""}
-                            </small>
-                          </div>
-                          <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-                            {!isActive && <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => selectPersona(item.id)}>{t("x.pChoose")}</button>}
-                            <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => editSavedPersona(item)}>{t("x.pEditBtn")}</button>
-                            {!item.isDefault && <button type="button" className="button secondary danger" style={{ padding: "3px 8px", fontSize: 10, marginRight: 0 }} onClick={() => removePersona(item.id)}>{t("delete.one")}</button>}
+                            </span>
+                            <small>{t("ai.strict", { tone: TONE_LABELS[item.tone], n: item.strictness })}{item.description ? `・${item.description}` : ""}</small>
+                          </button>
+                          <div className="persona-picker-item-actions">
+                            {!isActive && <button type="button" className="button secondary" onClick={() => selectPersona(item.id)}>{t("x.pChoose")}</button>}
+                            <button type="button" className="button secondary" onClick={() => editSavedPersona(item)}>{t("x.pEditBtn")}</button>
+                            {!item.isDefault && <button type="button" className="button secondary danger" onClick={() => removePersona(item.id)}>{t("delete.one")}</button>}
                           </div>
                         </div>
                       );
                     })}
                   </div>
-                  <small style={{ color: "#888895", fontSize: 10 }}>{t("x.pKeepNote")}</small>
+                  <small className="persona-picker-note">{t("x.pKeepNote")}</small>
                 </div>
-              </div>
+              )
             )}
             {modal === "rename-group" && activeGroup && (
               <form className="modal-form" onSubmit={renameActiveGroup}>

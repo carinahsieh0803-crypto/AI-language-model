@@ -124,9 +124,8 @@ function resolveWindow(text: string, durationHours: number): TimeRange | undefin
 
 function resolveCategory(title: string) {
   if (/複習|讀書|學習|課程|作業|考試/.test(title)) return "學習";
-  if (/工作|專案|報告|會議|簡報/.test(title)) return "工作";
-  if (/打電動|遊戲|休息|娛樂|電影|聚會/.test(title)) return "娛樂";
-  return "工作";
+  if (/工作|專案|報告|會議|簡報|討論/.test(title)) return "工作";
+  return "娛樂";
 }
 
 export function getCurrentDateReply(now = new Date()) {

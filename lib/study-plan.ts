@@ -8,12 +8,12 @@ import {
   type TimeRange,
 } from "./schedules";
 
-// chill：爽爽模式（往回推、平均分散）；parent：爸媽模式（各章節盡早排、娛樂最後再說）
+// chill：平均分散策略；parent：優先排讀書策略（先排各章節，娛樂延後）
 export type PlanMode = "chill" | "parent";
 
-export const PLAN_MODE_LABELS: Record<PlanMode, string> = {
-  chill: "爽爽模式",
-  parent: "爸媽模式",
+export const PLAN_STRATEGY_LABELS: Record<PlanMode, string> = {
+  chill: "平均分散排程",
+  parent: "優先安排讀書",
 };
 
 export type StudyGoal = {
@@ -189,7 +189,7 @@ export function createStudyPlan(
   let result: { placed: Slot[]; unplaced: number };
 
   if (mode === "parent") {
-    // 爸媽模式：總複習固定放在考試前最後一個排得下的日子，各章節從今天起盡早、每天一個。
+    // 優先排讀書：總複習固定放在考試前最後一個排得下的日子，各章節從今天起盡早、每天一個。
     const placeParent = (step: number) => {
       const review = placeSessions(1, context, { step: 0, direction: "backward" });
       if (review.unplaced > 0) return { placed: [], unplaced: titles.length };
@@ -206,7 +206,7 @@ export function createStudyPlan(
     result = placeParent(1);
     if (result.unplaced > 0) result = placeParent(0);
   } else {
-    // 爽爽模式：先盡量平均分散；排不下時，再允許同一天排多次。
+    // 平均分散：先盡量平均分散；排不下時，再允許同一天排多次。
     const spreadStep = Math.max(1, Math.floor(dayCount / titles.length));
     result = placeSessions(titles.length, context, { step: spreadStep, direction: "backward" });
     if (result.unplaced > 0) {
@@ -318,8 +318,8 @@ export type EntertainmentCheck =
   | { allowed: true }
   | { allowed: false; reason: "study-first"; blockingTitles: string[] };
 
-// 爸媽模式：還有沒念完的複習排在這個娛樂時段之後（或同時進行）時，不提議娛樂。
-// 爽爽模式：不限制。
+// 優先排讀書策略：還有沒念完的複習排在這個娛樂時段之後（或同時進行）時，不提議娛樂。
+// 平均分散策略：不限制。
 export function canScheduleEntertainment(
   mode: PlanMode,
   sessions: StudySession[],

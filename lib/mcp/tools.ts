@@ -9,7 +9,7 @@ import {
   createStudyPlan,
   getEntertainmentBlockedMessage,
   getStudyPlanFailureMessage,
-  PLAN_MODE_LABELS,
+  PLAN_STRATEGY_LABELS,
   type BusyByDate,
   type PlanMode,
   type StudySession,
@@ -54,7 +54,7 @@ export function createRiriMcpServer() {
   server.registerTool(
     {
       name: "create_study_plan",
-      description: "建立考試倒數讀書計畫，支援爽爽模式（平均分散）與爸媽模式（盡早排完章節），自動排除既有行事曆衝突並將讀書時段標記為鎖定。",
+      description: "建立考試倒數讀書計畫，支援平均分散排程與優先安排讀書兩種策略，自動排除既有行事曆衝突並將讀書時段標記為鎖定。",
       inputSchema: {
         type: "object",
         properties: {
@@ -69,7 +69,7 @@ export function createRiriMcpServer() {
           mode: {
             type: "string",
             enum: ["chill", "parent"],
-            description: "排程模式：chill（爽爽模式）或 parent（爸媽模式）",
+            description: "讀書計畫策略：chill（平均分散）或 parent（優先安排讀書）",
           },
           sessionHours: { type: "number", description: "每次複習時數（預設 2 小時）" },
           maxHoursPerDay: { type: "number", description: "每日最多複習時數（預設 4 小時）" },
@@ -118,12 +118,12 @@ export function createRiriMcpServer() {
       }
 
       return okResult(
-        `已用「${PLAN_MODE_LABELS[mode]}」為「${subject}」產生 ${result.sessions.length} 筆倒數複習時段（共 ${result.totalHours} 小時，皆為鎖定狀態）。`,
+        `已用「${PLAN_STRATEGY_LABELS[mode]}」為「${subject}」產生 ${result.sessions.length} 筆倒數複習時段（共 ${result.totalHours} 小時，皆為鎖定狀態）。`,
         {
           subject,
           examDateKey,
           mode,
-          modeLabel: PLAN_MODE_LABELS[mode],
+          modeLabel: PLAN_STRATEGY_LABELS[mode],
           totalHours: result.totalHours,
           sessions: result.sessions,
         },
@@ -186,11 +186,11 @@ export function createRiriMcpServer() {
   server.registerTool(
     {
       name: "check_entertainment_allowed",
-      description: "檢查在目前排程模式下，指定時段是否允許安排娛樂行程（爸媽模式會要求先完成排在之後的讀書進度）。",
+      description: "檢查指定時段是否允許安排娛樂行程（優先安排讀書策略會要求先完成排在之後的讀書進度）。",
       inputSchema: {
         type: "object",
         properties: {
-          mode: { type: "string", enum: ["chill", "parent"], description: "排程模式" },
+          mode: { type: "string", enum: ["chill", "parent"], description: "讀書計畫人設" },
           dateKey: { type: "string", description: "候選娛樂日期（YYYY-MM-DD）" },
           start: { type: "number", description: "候選開始時間" },
           end: { type: "number", description: "候選結束時間" },
@@ -252,7 +252,7 @@ export function createRiriMcpServer() {
         type: "object",
         properties: {
           text: { type: "string", description: "使用者的自然語言排程需求" },
-          mode: { type: "string", enum: ["chill", "parent"], description: "若為爸媽模式，會檢查娛樂時段限制" },
+          mode: { type: "string", enum: ["chill", "parent"], description: "若使用優先安排讀書策略，會檢查娛樂時段限制" },
         },
         required: ["text"],
       },

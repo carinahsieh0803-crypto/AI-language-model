@@ -147,6 +147,24 @@ test("AC-2.1-1 parses separate task durations and categories into a proposal", a
   await expect(page.getByRole("button", { name: /複習微積分/ })).toHaveCount(0);
 });
 
+test("AC-2.3-1 removes one suggestion and saves only the remaining proposal", async ({ page }) => {
+  await showNextWeek(page);
+  await page.getByRole("textbox", { name: "輸入排程需求" }).fill(
+    "幫我這週三下午排 2 小時複習微積分，晚上排 1 小時打電動",
+  );
+  await page.getByRole("button", { name: "送出訊息" }).click();
+
+  const proposal = page.locator(".proposal-card");
+  await expect(proposal.locator(".proposal-row")).toHaveCount(2);
+  await proposal.getByRole("button", { name: "移除第 1 個提案" }).click();
+  await expect(proposal.locator(".proposal-row")).toHaveCount(1);
+  await expect(proposal.getByText("打電動", { exact: true })).toBeVisible();
+  await expect(proposal.getByText("複習微積分", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "確認排程" }).click();
+  await expect(page.getByRole("button", { name: /打電動/ })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /複習微積分/ })).toHaveCount(0);
+});
+
 test("AC-2.1-2 explains an instruction that cannot be parsed", async ({ page }) => {
   await page.getByRole("textbox", { name: "輸入排程需求" }).fill("你好嗎");
   await page.getByRole("button", { name: "送出訊息" }).click();

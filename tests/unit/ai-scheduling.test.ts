@@ -61,6 +61,15 @@ describe("AI scheduling proposals", () => {
     });
   });
 
+  it("AC-2.1-1 categorizes non-work and non-study tasks as entertainment", () => {
+    const parsed = parseSchedulingRequest("幫我安排 1 小時吃飯", weekDates);
+
+    expect(parsed).toMatchObject({
+      success: true,
+      tasks: [{ title: "吃飯", category: "娛樂" }],
+    });
+  });
+
   it("AC-2.1-4 rejects blank instructions before scheduling", () => {
     expect(parseSchedulingRequest("   ", weekDates)).toEqual({
       success: false,

@@ -133,12 +133,14 @@ export function buildQualifiedToolMap(
 }
 
 function buildSystemInstruction(persona: AiPersona, planMode: PlanMode, nowIso: string): string {
-  const modeLabel = planMode === "parent" ? "家長嚴格模式（有未完成鎖定讀書時段時不得排入娛樂）" : "輕鬆自主模式";
+  const planStrategy = planMode === "parent"
+    ? "優先安排讀書，有未完成鎖定讀書時段時不得排入娛樂"
+    : "平均分散安排讀書時段";
   return [
     `你是「${persona.name}」，日日行事曆（riri-schedule）的 AI 管家。`,
     `語氣風格：${TONE_LABELS[persona.tone]}；嚴格程度：${persona.strictness}/5。`,
     persona.catchphrase ? `適時自然融入你的口頭禪：「${persona.catchphrase}」。` : "",
-    `目前讀書計畫模式：${modeLabel}。`,
+    `目前讀書計畫安排方式：${planStrategy}。`,
     `目前參考時間（ISO）：${nowIso}。`,
     "你必須一律使用「繁體中文（台灣習慣用語）」回覆（例如：使用者、設定、建立、確認、行程、空檔、類別）。",
     "遇到排程、讀書計畫、空檔查詢、刪除行程或需要外部工具資訊時，優先呼叫對應的 MCP 工具，再根據工具結果精簡且清楚地回覆使用者。",

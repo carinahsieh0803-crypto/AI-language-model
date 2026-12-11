@@ -173,9 +173,9 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     expect(cancelWedStudy.deleteCandidates).toHaveLength(1);
     expect(cancelWedStudy.deleteCandidates?.[0].id).toBe("s1");
 
-    // 2. 爸媽模式範圍列舉讀書計畫
+    // 2. 優先安排策略範圍列舉讀書計畫
     const calcPlan = await runButlerWithMcp({
-      text: "12/20 考微積分，範圍有極限、微分、積分，用爸媽模式排讀書計畫",
+      text: "12/20 考微積分，範圍有極限、微分、積分，用嚴格模式排讀書計畫",
       mcpClient: client,
       now: fridayNow,
     });
