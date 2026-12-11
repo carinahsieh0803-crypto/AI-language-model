@@ -8,6 +8,7 @@ import {
   isGroupScheduleShortcut,
   parseAvailabilityDuration,
   parseSchedulingRequest,
+  resolveSchedulingCategory,
 } from "../../lib/ai-scheduling";
 import {
   commitConfirmedProposals,
@@ -68,6 +69,13 @@ describe("AI scheduling proposals", () => {
       success: true,
       tasks: [{ title: "吃飯", category: "娛樂" }],
     });
+  });
+
+  it("prioritizes academic and work context when classifying meetings", () => {
+    expect(resolveSchedulingCategory("學校開會")).toBe("學習");
+    expect(resolveSchedulingCategory("公司開會")).toBe("工作");
+    expect(resolveSchedulingCategory("吃飯")).toBe("娛樂");
+    expect(resolveSchedulingCategory("唱歌")).toBe("娛樂");
   });
 
   it("AC-2.1-4 rejects blank instructions before scheduling", () => {

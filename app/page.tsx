@@ -13,7 +13,7 @@ import {
   type TranslationKey,
 } from "@/lib/i18n";
 import { createClient } from "@/lib/supabase/client";
-import { isGroupScheduleShortcut } from "@/lib/ai-scheduling";
+import { isGroupScheduleShortcut, resolveSchedulingCategory } from "@/lib/ai-scheduling";
 import { createRiriMcpServer } from "@/lib/mcp/tools";
 import { InProcessMcpTransport, McpClient } from "@/lib/mcp/client";
 import type { McpExecutionRecord } from "@/lib/mcp/types";
@@ -35,7 +35,7 @@ import {
 import { type PlanMode, type StudySession } from "@/lib/study-plan";
 import { PERIOD_GUIDE, planFromMessage } from "@/lib/ai-butler";
 import { buildInviteLink, clearPendingInvite, getPendingInvite } from "@/lib/invite";
-import { hasTimeConflict, isPastSchedule, isValidTimeRange, type TimeRange } from "@/lib/schedules";
+import { findAvailableRanges, hasTimeConflict, isPastSchedule, isValidTimeRange, type TimeRange } from "@/lib/schedules";
 import { MAX_GROUP_NAME_LENGTH, validateGroupName } from "@/lib/groups";
 import { LogoutButton } from "@/components/common/logout-button";
 import { ThemeToggle } from "@/components/common/theme-toggle";
@@ -68,6 +68,7 @@ type ScheduleItem = {
   groupId?: string;
   ownerId?: string;
   masked?: boolean;
+  fixed?: boolean;
 };
 
 type GroupMember = {
@@ -81,7 +82,10 @@ type GroupInfo = {
   members: GroupMember[];
 };
 
+type AssistantScope = "personal" | "group";
 type Proposal = Omit<ScheduleItem, "id"> & { locked?: boolean };
+type RescheduleMove = { item: ScheduleItem; date: string; start: number; end: number };
+type PendingReschedule = { movements: RescheduleMove[]; signature: string };
 type ModalName = "event" | "category" | "group" | "rename-group" | "join" | "persona" | null;
 type ButlerRequest = { text: string; rejected: { date: string; start: number; end: number }[] };
 type AvailabilityQuery = {
@@ -240,13 +244,15 @@ function createInitialItems(anchor: Date): ScheduleItem[] {
 
 const MAX_SAVED_MESSAGES = 100; // 一問一答成對保存，需為偶數
 
-function chatStorageKey(userId: string) {
-  return `butler-chat:${userId}`;
+function chatStorageKey(userId: string, scope: AssistantScope) {
+  return `butler-chat:${userId}:${scope}`;
 }
 
-function readChatHistory(userId: string): string[] {
+function readChatHistory(userId: string, scope: AssistantScope): string[] {
   try {
-    const saved: unknown = JSON.parse(window.localStorage.getItem(chatStorageKey(userId)) ?? "[]");
+    const stored = window.localStorage.getItem(chatStorageKey(userId, scope))
+      ?? (scope === "personal" ? window.localStorage.getItem(`butler-chat:${userId}`) : null);
+    const saved: unknown = JSON.parse(stored ?? "[]");
     return Array.isArray(saved) && saved.every((entry) => typeof entry === "string") ? saved : [];
   } catch {
     return [];
@@ -255,6 +261,17 @@ function readChatHistory(userId: string): string[] {
 
 function hiddenStorageKey(userId: string) {
   return `hidden-group-events:${userId}`;
+}
+
+function updateScopedState<T>(
+  current: Record<AssistantScope, T>,
+  scope: AssistantScope,
+  update: (current: T) => T,
+): Record<AssistantScope, T> {
+  return {
+    ...current,
+    [scope]: update(current[scope]),
+  };
 }
 
 function readHiddenIds(userId: string): string[] {
@@ -268,6 +285,20 @@ function readHiddenIds(userId: string): string[] {
 
 function lockedStorageKey(userId: string) {
   return `locked-study-events:${userId}`;
+}
+
+function fixedStorageKey(userId: string) {
+  return `fixed-events:${userId}`;
+}
+
+function readFixedIds(userId: string): string[] {
+  if (!userId) return [];
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(fixedStorageKey(userId)) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 function readLockedIds(userId: string): string[] {
@@ -526,9 +557,11 @@ export default function Home() {
   const dateLabel = (date: Date) => formatDateLabel(date, lang);
   const weekdayLabel = (date: Date) => formatWeekdayLabel(date, lang);
   const catLabel = (name: string) => categoryLabel(name, lang);
-  const titleOf = (item: { title: string; masked?: boolean }) => (item.masked ? t("cat.busy") : item.title);
+  const titleOf = (item: { title: string; masked?: boolean }) => (
+    item.masked ? t("cat.busy") : item.title.replace(/^[\s•·●▪◦🔒]+/u, "").trim()
+  );
   const memberPalette = paletteScheme === "pink" ? pinkMemberPalette : categoryPalette;
-  const [mode, setMode] = useState<"personal" | "group">("personal");
+  const [mode, setMode] = useState<AssistantScope>("personal");
   const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [activeGroupId, setActiveGroupId] = useState("weekend");
   const [calendarView, setCalendarView] = useState<CalendarView>("week");
@@ -543,9 +576,32 @@ export default function Home() {
   const [modal, setModal] = useState<ModalName>(null);
   const [assistantOpen, setAssistantOpen] = useState(true);
   const [draft, setDraft] = useState("");
-  const [messages, setMessages] = useState<string[]>([]);
-  const [proposal, setProposal] = useState<Proposal[] | null>(null);
-  const [lastAvailabilityQuery, setLastAvailabilityQuery] = useState<AvailabilityQuery | null>(null);
+  const [chatHistories, setChatHistories] = useState<Record<AssistantScope, string[]>>({
+    personal: [],
+    group: [],
+  });
+  const messages = chatHistories[mode];
+  function setMessages(update: string[] | ((current: string[]) => string[])) {
+    setChatHistories((current) => updateScopedState(current, mode, (value) => (
+      typeof update === "function" ? update(value) : update
+    )));
+  }
+  const [proposalsByMode, setProposalsByMode] = useState<Record<AssistantScope, Proposal[] | null>>({
+    personal: null,
+    group: null,
+  });
+  const proposal = proposalsByMode[mode];
+  function setProposal(update: Proposal[] | null | ((current: Proposal[] | null) => Proposal[] | null)) {
+    setPendingReschedule(null);
+    setProposalsByMode((current) => updateScopedState(current, mode, (value) => (
+      typeof update === "function" ? update(value) : update
+    )));
+  }
+  const [availabilityQueries, setAvailabilityQueries] = useState<Record<AssistantScope, AvailabilityQuery | null>>({
+    personal: null,
+    group: null,
+  });
+  const lastAvailabilityQuery = availabilityQueries[mode];
   const [toast, setToast] = useState("");
   const [eventTitle, setEventTitle] = useState("");
   const [eventCategory, setEventCategory] = useState("學習");
@@ -558,10 +614,29 @@ export default function Home() {
   const [joinLink, setJoinLink] = useState("");
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
-  const [lastRequest, setLastRequest] = useState<ButlerRequest | null>(null);
-  const [deleteCandidates, setDeleteCandidates] = useState<ScheduleItem[] | null>(null);
+  const [lastRequestsByMode, setLastRequestsByMode] = useState<Record<AssistantScope, ButlerRequest | null>>({
+    personal: null,
+    group: null,
+  });
+  const lastRequest = lastRequestsByMode[mode];
+  function setLastRequest(update: ButlerRequest | null | ((current: ButlerRequest | null) => ButlerRequest | null)) {
+    setLastRequestsByMode((current) => updateScopedState(current, mode, (value) => (
+      typeof update === "function" ? update(value) : update
+    )));
+  }
+  const [deleteCandidatesByMode, setDeleteCandidatesByMode] = useState<Record<AssistantScope, ScheduleItem[] | null>>({
+    personal: null,
+    group: null,
+  });
+  const deleteCandidates = deleteCandidatesByMode[mode];
+  function setDeleteCandidates(update: ScheduleItem[] | null | ((current: ScheduleItem[] | null) => ScheduleItem[] | null)) {
+    setDeleteCandidatesByMode((current) => updateScopedState(current, mode, (value) => (
+      typeof update === "function" ? update(value) : update
+    )));
+  }
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const calendarSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const [otherBusy, setOtherBusy] = useState<ScheduleItem[]>([]);
   const [shareBusy, setShareBusy] = useState(false);
   const [chosenColors, setChosenColors] = useState<Record<string, string>>({});
@@ -577,9 +652,20 @@ export default function Home() {
     () => personaStore.personas.find((p) => p.id === personaStore.activeId) ?? personaStore.personas[0] ?? DEFAULT_AI_PERSONA,
     [personaStore],
   );
-  const [mcpRecords, setMcpRecords] = useState<McpExecutionRecord[]>([]);
+  const [mcpRecordsByMode, setMcpRecordsByMode] = useState<Record<AssistantScope, McpExecutionRecord[]>>({
+    personal: [],
+    group: [],
+  });
+  const mcpRecords = mcpRecordsByMode[mode];
+  function setMcpRecords(update: McpExecutionRecord[] | ((current: McpExecutionRecord[]) => McpExecutionRecord[])) {
+    setMcpRecordsByMode((current) => updateScopedState(current, mode, (value) => (
+      typeof update === "function" ? update(value) : update
+    )));
+  }
   const [mcpTraceOpen, setMcpTraceOpen] = useState(true);
   const [lockedIds, setLockedIds] = useState<string[]>([]);
+  const [fixedIds, setFixedIds] = useState<string[]>([]);
+  const [pendingReschedule, setPendingReschedule] = useState<PendingReschedule | null>(null);
   const [quickForm, setQuickForm] = useState<"study" | "schedule" | "availability" | null>(null);
   const [availScope, setAvailScope] = useState<
     "this-week" | "next-week" | "today" | "tomorrow" | "this-month" | "next-month" | "this-year" | "next-year"
@@ -589,12 +675,19 @@ export default function Home() {
   const [studySubject, setStudySubject] = useState("");
   const [studyExamDate, setStudyExamDate] = useState("");
   const [studyChapters, setStudyChapters] = useState("8");
-  const [studySessionHours, setStudySessionHours] = useState(2);
+  const [studySessionHours, setStudySessionHours] = useState(1);
   const [quickRows, setQuickRows] = useState<Array<{ title: string; date: string; period: string; duration: number }>>([
     { title: "", date: "", period: "下午", duration: 2 },
     { title: "", date: "", period: "晚上", duration: 1 },
   ]);
   const confirmedProposalSignatures = useRef(new Set<string>());
+
+  function switchMode(nextMode: AssistantScope) {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    setQuickForm(null);
+    setPendingReschedule(null);
+  }
 
   // 在同一個分頁貼上邀請連結時，只有 # 後面改變，需要重新載入才會處理
   useEffect(() => {
@@ -618,9 +711,14 @@ export default function Home() {
         return;
       }
       const userId = authData.user.id;
+      setChatHistories({
+        personal: readChatHistory(userId, "personal"),
+        group: readChatHistory(userId, "group"),
+      });
       setCurrentUserId(userId);
       setHiddenIds(readHiddenIds(userId));
       setLockedIds(readLockedIds(userId));
+      setFixedIds(readFixedIds(userId));
       const loadedStore = loadPersonaStore(userId);
       const activeLoaded = loadedStore.personas.find((p) => p.id === loadedStore.activeId) ?? DEFAULT_SAVED_PERSONA;
       setPersonaStore(loadedStore);
@@ -631,8 +729,6 @@ export default function Home() {
         catchphrase: activeLoaded.catchphrase,
         strictness: activeLoaded.strictness,
       });
-      const history = readChatHistory(userId);
-      setMessages((current) => current.length ? current : history);
       const savedName = authData.user.user_metadata?.full_name;
       const displayName = typeof savedName === "string" && savedName.trim()
         ? savedName.trim()
@@ -802,13 +898,19 @@ export default function Home() {
   const calendarItems = [...userItems, ...ownBusy, ...otherBusy];
 
   useEffect(() => {
-    if (!currentUserId || messages.length === 0) return;
+    if (!currentUserId) return;
     try {
-      window.localStorage.setItem(chatStorageKey(currentUserId), JSON.stringify(messages.slice(-MAX_SAVED_MESSAGES)));
+      for (const scope of ["personal", "group"] as const) {
+        const history = chatHistories[scope];
+        window.localStorage.setItem(
+          chatStorageKey(currentUserId, scope),
+          JSON.stringify(history.slice(-MAX_SAVED_MESSAGES)),
+        );
+      }
     } catch {
       // 瀏覽器不允許儲存時，聊天仍可正常使用
     }
-  }, [currentUserId, messages]);
+  }, [currentUserId, chatHistories]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ block: "nearest" });
@@ -1131,7 +1233,7 @@ export default function Home() {
     setActiveGroupId(group.id);
     setGroupName("");
     setModal(null);
-    setMode("group");
+    switchMode("group");
     showToast(t("toast.groupSaved"));
   }
 
@@ -1170,22 +1272,26 @@ export default function Home() {
 
     if (output.availabilityResult) {
       const av = output.availabilityResult;
-      setLastAvailabilityQuery({
-        dateKeys: av.dateKeys,
-        durationHours: av.durationHours,
-        groupId: av.isGroupQuery ? activeGroup?.id ?? null : null,
-        groupName: av.isGroupQuery ? activeGroup?.name ?? null : null,
-        isGroupQuery: av.isGroupQuery,
-        periodLabel: av.periodLabel,
-      });
+      setAvailabilityQueries((current) => ({
+        ...current,
+        [mode]: {
+          dateKeys: av.dateKeys,
+          durationHours: av.durationHours,
+          groupId: av.isGroupQuery ? activeGroup?.id ?? null : null,
+          groupName: av.isGroupQuery ? activeGroup?.name ?? null : null,
+          isGroupQuery: av.isGroupQuery,
+          periodLabel: av.periodLabel,
+        },
+      }));
       const slotText = av.slots.slice(0, 8).map((slot) => (
-        `${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
-      )).join(t("list.sep"));
-      const moreText = av.slots.length > 8 ? t("ai.slotsMore", { n: av.slots.length - 8 }) : "";
+        `• ${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
+      )).join("\n");
+      const moreText = av.slots.length > 8 ? `\n${t("ai.slotsMore", { n: av.slots.length - 8 })}` : "";
       const replyText = av.slots.length === 0
         ? t(av.isGroupQuery ? "ai.noSlotsGroup" : "ai.noSlots", { period: av.periodLabel, h: av.durationHours })
         : t(av.isGroupQuery ? "ai.slotsGroup" : "ai.slotsPersonal", {
-          group: activeGroup?.name ?? "", period: av.periodLabel, h: av.durationHours, slots: slotText, more: moreText,
+          group: activeGroup?.name ?? "", period: av.periodLabel, h: av.durationHours,
+          slots: `\n${slotText}`, more: moreText,
         });
       setMessages((current) =>
         appendUserMessage ? [...current, userText, replyText] : [...current, replyText],
@@ -1207,7 +1313,7 @@ export default function Home() {
     setStudySubject("");
     setStudyExamDate(getDateKey(defaultExam));
     setStudyChapters("8");
-    setStudySessionHours(2);
+    setStudySessionHours(1);
     setQuickForm("study");
   }
 
@@ -1328,6 +1434,7 @@ export default function Home() {
     if (!text) return;
     setDraft("");
     setProposal(null);
+    setPendingReschedule(null);
     setDeleteCandidates(null);
 
     const isGroupMode = mode === "group";
@@ -1338,7 +1445,7 @@ export default function Home() {
 
     try {
       const studySessions: StudySession[] = userItems
-        .filter((item) => lockedIds.includes(item.id) && !item.group && !item.masked)
+        .filter((item) => lockedIds.includes(item.id) && !fixedIds.includes(item.id) && !item.group && !item.masked)
         .map((item) => ({
           id: item.id,
           title: item.title,
@@ -1348,6 +1455,13 @@ export default function Home() {
           end: item.end,
           locked: true,
         }));
+      const fixedBusyFor = (dateKey: string) => (
+        isGroupMode
+          ? getGroupBusyRanges(dateKey, activeGroup)
+          : [calendarItems
+            .filter((item) => item.date === dateKey && !item.masked && (item.group || lockedIds.includes(item.id)))
+            .map(({ start, end }) => ({ start, end }))]
+      );
 
       const mcpServer = createRiriMcpServer();
       const mcpClient = new McpClient(
@@ -1355,8 +1469,9 @@ export default function Home() {
           now: new Date(),
           viewDateKeys: weekDates.map(getDateKey),
           categoryNames: categories.map((item) => item.name),
-          events: userItems,
+          events: userItems.map((item) => ({ ...item, locked: lockedIds.includes(item.id) })),
           studySessions,
+          fixedBusyFor,
           busyFor: (dateKey) => (
             isGroupMode
               ? getGroupBusyRanges(dateKey, activeGroup)
@@ -1393,6 +1508,12 @@ export default function Home() {
 
   function buildPlan(text: string, rejected: ButlerRequest["rejected"]) {
     const isGroupMode = mode === "group";
+    const fixedBusyFor = (dateKey: string) => {
+      if (isGroupMode) return getGroupBusyRanges(dateKey, activeGroup);
+      return [calendarItems
+        .filter((item) => item.date === dateKey && !item.masked && (item.group || lockedIds.includes(item.id)))
+        .map(({ start, end }) => ({ start, end }))];
+    };
     return planFromMessage(text, {
       viewDateKeys: weekDates.map(getDateKey),
       busyFor: (dateKey) => {
@@ -1404,12 +1525,17 @@ export default function Home() {
             .map(({ start, end }) => ({ start, end }))];
         return (members.length ? members : [[]]).map((ranges) => [...ranges, ...skipped]);
       },
+      fixedBusyFor: (dateKey) => {
+        const skipped = rejected.filter((item) => item.date === dateKey);
+        const members = fixedBusyFor(dateKey);
+        return (members.length ? members : [[]]).map((ranges) => [...ranges, ...skipped]);
+      },
       categoryNames: categories.map((item) => item.name),
       defaultTitle: isGroupMode && isGroupScheduleShortcut(text) ? "小組會議" : undefined,
     });
   }
 
-  function toProposals(items: { title: string; category: string; date: string; start: number; end: number; locked?: boolean }[]): Proposal[] {
+  function toProposals(items: { title: string; category: string; date: string; start: number; end: number; locked?: boolean; fixed?: boolean }[]): Proposal[] {
     const isGroupMode = mode === "group";
     return items.map((item) => ({
       ...item,
@@ -1431,12 +1557,12 @@ export default function Home() {
   }
 
   function updateProposal(index: number, change: Partial<Proposal>) {
+    setPendingReschedule(null);
     setProposal((current) => current?.map((item, position) => position === index ? { ...item, ...change } : item) ?? null);
   }
 
-  async function confirmProposal() {
-    if (!proposal || proposal.length === 0) return;
-    const signature = JSON.stringify(proposal.map((item) => ({
+  function getProposalSignature(items: Proposal[]) {
+    return JSON.stringify(items.map((item) => ({
       title: item.title,
       category: item.category,
       date: item.date,
@@ -1444,6 +1570,75 @@ export default function Home() {
       end: item.end,
       groupId: item.groupId,
     })));
+  }
+
+  function getConflictingItems(items: Proposal[]) {
+    const conflicts = new Map<string, ScheduleItem>();
+    for (const suggestion of items) {
+      for (const item of calendarItems) {
+        if (item.date === suggestion.date && !item.masked
+          && hasTimeConflict(suggestion, [{ start: item.start, end: item.end }])) {
+          conflicts.set(item.id, item);
+        }
+      }
+    }
+    return [...conflicts.values()];
+  }
+
+  function findRescheduleMoves(items: Proposal[], conflicts: ScheduleItem[]): RescheduleMove[] | null {
+    const conflictIds = new Set(conflicts.map((item) => item.id));
+    const deadline = items.reduce((latest, item) => item.date > latest ? item.date : latest, todayKey);
+    const deadlineDate = parseDateKey(deadline);
+    const dates: string[] = [];
+    for (let date = parseDateKey(todayKey); date <= deadlineDate; date.setDate(date.getDate() + 1)) {
+      dates.push(getDateKey(date));
+    }
+    const priority = (item: ScheduleItem) => {
+      const category = resolveSchedulingCategory(`${item.category} ${item.title}`);
+      return category === "學習" ? 3 : category === "工作" ? 2 : 1;
+    };
+    const orderedConflicts = [...conflicts].sort((left, right) => (
+      priority(right) - priority(left) || left.date.localeCompare(right.date) || left.start - right.start
+    ));
+    const movements: RescheduleMove[] = [];
+    const proposalRanges = new Map<string, TimeRange[]>();
+    for (const item of items) {
+      proposalRanges.set(item.date, [
+        ...(proposalRanges.get(item.date) ?? []),
+        { start: item.start, end: item.end },
+      ]);
+    }
+
+    for (const item of orderedConflicts) {
+      const duration = item.end - item.start;
+      let movement: RescheduleMove | undefined;
+      for (const date of dates) {
+        const busy = calendarItems
+          .filter((entry) => entry.date === date && !entry.masked && !conflictIds.has(entry.id))
+          .map(({ start, end }) => ({ start, end }));
+        const alreadyMoved = movements
+          .filter((entry) => entry.date === date)
+          .map(({ start, end }) => ({ start, end }));
+        const dayStart = date === todayKey
+          ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
+          : DAY_START;
+        const occupied = [...busy, ...(proposalRanges.get(date) ?? []), ...alreadyMoved];
+        const slot = findAvailableRanges(occupied, { start: Math.max(8, dayStart), end: 24 }, duration)[0]
+          ?? findAvailableRanges(occupied, { start: dayStart, end: 24 }, duration)[0];
+        if (slot) {
+          movement = { item, date, start: slot.start, end: slot.start + duration };
+          break;
+        }
+      }
+      if (!movement) return null;
+      movements.push(movement);
+    }
+    return movements;
+  }
+
+  async function confirmProposal() {
+    if (!proposal || proposal.length === 0) return;
+    const signature = getProposalSignature(proposal);
     if (confirmedProposalSignatures.current.has(signature)) {
       setProposal(null);
       return;
@@ -1456,9 +1651,30 @@ export default function Home() {
     const hasConflict = proposal.some((item, index) => hasProposalConflict(item)
       || proposal.slice(index + 1).some((other) => other.date === item.date && hasTimeConflict(item, [other])));
     if (hasConflict) {
-      showToast(t("toast.conflict"));
+      const conflicts = getConflictingItems(proposal);
+      if (proposal.some((item) => item.group)
+        || !proposal.some((item) => item.locked)
+        || conflicts.length === 0
+        || conflicts.some((item) => item.group || lockedIds.includes(item.id))) {
+        showToast(t("toast.conflict"));
+        return;
+      }
+      const movements = findRescheduleMoves(proposal, conflicts);
+      if (!movements) {
+        const deadline = proposal.reduce((latest, item) => item.date > latest ? item.date : latest, todayKey);
+        const days = Math.max(0, Math.round(
+          (parseDateKey(deadline).getTime() - parseDateKey(todayKey).getTime()) / 86_400_000,
+        ));
+        showToast(t("x.rescheduleNoRoom", {
+          days,
+          titles: conflicts.map((item) => item.title).join(t("list.sep")),
+        }));
+        return;
+      }
+      setPendingReschedule({ movements, signature });
       return;
     }
+    setPendingReschedule(null);
     const { data: authData } = await supabase.auth.getUser();
     if (!authData.user) { showToast(t("toast.loginToSaveAi")); return; }
     if (proposal.some((item) => item.group)) {
@@ -1475,6 +1691,10 @@ export default function Home() {
       }
       confirmedProposalSignatures.current.add(signature);
       setUserItems((current) => [...current, ...proposal.map((item, index) => ({ ...item, id: savedGroupRows[index].id }))]);
+      const newFixedIds = savedGroupRows
+        .filter((_, index) => proposal[index]?.fixed)
+        .map((row) => row.id);
+      if (newFixedIds.length > 0) saveFixedIds([...new Set([...fixedIds, ...newFixedIds])]);
       setCalendarAnchorKey(proposal[0].date);
       setProposal(null);
       showToast(t("toast.groupPlanSaved"));
@@ -1509,14 +1729,135 @@ export default function Home() {
         // 忽略無法寫入瀏覽器儲存空間的情況
       }
     }
+    const newFixedIds = savedRows
+      .filter((_, index) => proposal[index]?.fixed)
+      .map((row) => row.id);
+    if (newFixedIds.length > 0) saveFixedIds([...new Set([...fixedIds, ...newFixedIds])]);
     setUserItems((current) => [...current, ...proposal.map((item, index) => ({
       ...item,
       category: categories.some((entry) => entry.name === item.category) ? item.category : categories[0]?.name ?? item.category,
       id: savedRows[index].id,
+      fixed: proposal[index]?.fixed,
     }))]);
     setCalendarAnchorKey(proposal[0].date);
     setProposal(null);
     showToast(newlyLockedIds.length > 0 ? t("toast.studySaved") : t("toast.aiPlanSaved"));
+  }
+
+  async function confirmRescheduleAndSave() {
+    if (!proposal || !pendingReschedule) return;
+    const signature = getProposalSignature(proposal);
+    if (signature !== pendingReschedule.signature) {
+      setPendingReschedule(null);
+      showToast(t("toast.conflict"));
+      return;
+    }
+    const conflicts = getConflictingItems(proposal);
+    const expectedIds = new Set(pendingReschedule.movements.map(({ item }) => item.id));
+    if (conflicts.length !== expectedIds.size || conflicts.some((item) => !expectedIds.has(item.id))
+      || conflicts.some((item) => item.group || lockedIds.includes(item.id))) {
+      setPendingReschedule(null);
+      showToast(t("toast.conflict"));
+      return;
+    }
+    const { data: authData } = await supabase.auth.getUser();
+    if (!authData.user) { showToast(t("toast.loginToSaveAi")); return; }
+
+    const changed: RescheduleMove[] = [];
+    for (const movement of pendingReschedule.movements) {
+      const { data, error } = await supabase
+        .from("events")
+        .update({
+          start_at: new Date(`${movement.date}T${formatTime(movement.start)}:00`).toISOString(),
+          end_at: new Date(`${movement.date}T${formatTime(movement.end)}:00`).toISOString(),
+        })
+        .eq("id", movement.item.id)
+        .select("id");
+      if (error || !data?.length) {
+        let rollbackFailed = false;
+        for (const previous of [...changed].reverse()) {
+          const { data: rollbackData, error: rollbackError } = await supabase
+            .from("events")
+            .update({
+              start_at: new Date(`${previous.item.date}T${formatTime(previous.item.start)}:00`).toISOString(),
+              end_at: new Date(`${previous.item.date}T${formatTime(previous.item.end)}:00`).toISOString(),
+            })
+            .eq("id", previous.item.id)
+            .select("id");
+          rollbackFailed ||= Boolean(rollbackError) || !rollbackData?.length;
+        }
+        showToast(t("x.rescheduleFail", {
+          msg: rollbackFailed ? t("x.rescheduleRollbackFail") : error?.message ?? t("common.noEditPerm"),
+        }));
+        return;
+      }
+      changed.push(movement);
+    }
+
+    const rows = proposal.map((item) => {
+      const category = categories.find((entry) => entry.name === item.category) ?? categories[0];
+      return {
+        owner_id: authData.user!.id,
+        category_id: category?.id ?? null,
+        title: item.title,
+        start_at: new Date(`${item.date}T${formatTime(item.start)}:00`).toISOString(),
+        end_at: new Date(`${item.date}T${formatTime(item.end)}:00`).toISOString(),
+        is_group_public: false,
+      };
+    });
+    const { data: savedRows, error } = await supabase.from("events").insert(rows).select("id");
+    if (error || !savedRows || savedRows.length !== proposal.length) {
+      let rollbackFailed = false;
+      for (const movement of [...changed].reverse()) {
+        const { data: rollbackData, error: rollbackError } = await supabase
+          .from("events")
+          .update({
+            start_at: new Date(`${movement.item.date}T${formatTime(movement.item.start)}:00`).toISOString(),
+            end_at: new Date(`${movement.item.date}T${formatTime(movement.item.end)}:00`).toISOString(),
+          })
+          .eq("id", movement.item.id)
+          .select("id");
+        rollbackFailed ||= Boolean(rollbackError) || !rollbackData?.length;
+      }
+      showToast(t("x.rescheduleFail", {
+        msg: rollbackFailed ? t("x.rescheduleRollbackFail") : error?.message ?? t("common.countMismatch"),
+      }));
+      return;
+    }
+
+    confirmedProposalSignatures.current.add(signature);
+    const newlyLockedIds = savedRows
+      .filter((_, index) => proposal[index]?.locked)
+      .map((row) => row.id);
+    if (newlyLockedIds.length > 0) {
+      const nextLocked = [...new Set([...lockedIds, ...newlyLockedIds])];
+      setLockedIds(nextLocked);
+      try {
+        window.localStorage.setItem(lockedStorageKey(currentUserId), JSON.stringify(nextLocked));
+      } catch {
+        // 忽略無法寫入瀏覽器儲存空間的情況
+      }
+    }
+    const newFixedIds = savedRows
+      .filter((_, index) => proposal[index]?.fixed)
+      .map((row) => row.id);
+    if (newFixedIds.length > 0) saveFixedIds([...new Set([...fixedIds, ...newFixedIds])]);
+    setUserItems((current) => [
+      ...current.map((item) => {
+        const movement = pendingReschedule.movements.find((entry) => entry.item.id === item.id);
+        return movement ? { ...item, date: movement.date, start: movement.start, end: movement.end } : item;
+      }),
+      ...proposal.map((item, index) => ({
+        ...item,
+        category: categories.some((entry) => entry.name === item.category) ? item.category : categories[0]?.name ?? item.category,
+        id: savedRows[index].id,
+        fixed: proposal[index]?.fixed,
+      })),
+    ]);
+    setCalendarAnchorKey(proposal[0].date);
+    setPendingReschedule(null);
+    setProposal(null);
+    showToast(t("x.rescheduleSaved"));
   }
 
   function joinByLink(event: FormEvent<HTMLFormElement>) {
@@ -1537,6 +1878,15 @@ export default function Home() {
       window.localStorage.setItem(hiddenStorageKey(currentUserId), JSON.stringify(ids));
     } catch {
       // 無法儲存時，重新整理後會恢復顯示
+    }
+  }
+
+  function saveFixedIds(ids: string[]) {
+    setFixedIds(ids);
+    try {
+      window.localStorage.setItem(fixedStorageKey(currentUserId), JSON.stringify(ids));
+    } catch {
+      // 固定行程仍有效於目前工作階段，重新載入後才會失去標記
     }
   }
 
@@ -1567,6 +1917,9 @@ export default function Home() {
       } catch {
         // 忽略無法寫入瀏覽器儲存空間的情況
       }
+    }
+    if (fixedIds.includes(item.id)) {
+      saveFixedIds(fixedIds.filter((id) => id !== item.id));
     }
     setUserItems((current) => current.filter((entry) => entry.id !== item.id));
     setDeleteCandidates((current) => {
@@ -1623,6 +1976,8 @@ export default function Home() {
         // 忽略無法寫入瀏覽器儲存空間的情況
       }
     }
+    const remainingFixed = fixedIds.filter((id) => !deletedIds.has(id));
+    if (remainingFixed.length !== fixedIds.length) saveFixedIds(remainingFixed);
 
     setUserItems((current) => current.filter((entry) => !deletedIds.has(entry.id)));
     const remainingCandidates = deleteCandidates.filter((entry) => !deletedIds.has(entry.id));
@@ -1769,10 +2124,10 @@ export default function Home() {
         </a>
         <div className="workspace-label">{t("workspace")}</div>
         <nav className="main-nav" aria-label={t("nav.main")}>
-          <button className={`nav-item ${mode === "personal" ? "selected" : ""}`} onClick={() => setMode("personal")}>
+          <button className={`nav-item ${mode === "personal" ? "selected" : ""}`} onClick={() => switchMode("personal")}>
             <Icon name="calendar" /><span>{t("nav.personal")}</span>
           </button>
-          <button className={`nav-item ${mode === "group" ? "selected" : ""}`} onClick={() => setMode("group")}>
+          <button className={`nav-item ${mode === "group" ? "selected" : ""}`} onClick={() => switchMode("group")}>
             <Icon name="users" /><span>{t("nav.group")}</span><span className="nav-count">{groups.length}</span>
           </button>
         </nav>
@@ -1874,7 +2229,29 @@ export default function Home() {
 
           <>
 
-          <div className="calendar-toolbar">
+          <div
+            className="calendar-toolbar"
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              calendarSwipeStartRef.current = { x: event.clientX, y: event.clientY };
+            }}
+            onPointerUp={(event) => {
+              const start = calendarSwipeStartRef.current;
+              calendarSwipeStartRef.current = null;
+              if (!start) return;
+              const deltaX = event.clientX - start.x;
+              const deltaY = event.clientY - start.y;
+              if (Math.abs(deltaX) < 56 || Math.abs(deltaY) > 64) return;
+              const direction = deltaX < 0 ? 1 : -1;
+              setCalendarAnchorKey(getDateKey(shiftCalendarDate(anchorDate, calendarView, direction)));
+            }}
+            onPointerCancel={() => {
+              calendarSwipeStartRef.current = null;
+            }}
+            onPointerLeave={() => {
+              calendarSwipeStartRef.current = null;
+            }}
+          >
             <div className="view-switch" aria-label={t("cal.view")}>
               <button
                 aria-pressed={calendarView === "week"}
@@ -1996,7 +2373,7 @@ export default function Home() {
                 <div className="calendar-corner"><span>GMT+8</span></div>
                 {dates.map((date) => (
                   <div className={`day-heading ${getDateKey(date) === todayKey ? "is-today" : ""}`} key={getDateKey(date)}>
-                    <span>{weekdayLabel(date)}</span><strong>{String(date.getDate()).padStart(2, "0")}</strong>
+                    <span>{weekdayLabel(date)}</span><strong>{dateLabel(date)}</strong>
                     {getDateKey(date) === todayKey && <i />}
                   </div>
                 ))}
@@ -2012,7 +2389,7 @@ export default function Home() {
                         <button
                           key={item.id}
                           className={`event-card ${item.masked ? "masked-card" : ""} ${item.group ? "group-card" : ""}`}
-                          title={item.masked ? t("cal.busyOf", { name: memberName(item.ownerId) }) : item.title}
+                          title={item.masked ? t("cal.busyOf", { name: memberName(item.ownerId) }) : titleOf(item)}
                           style={{
                             left: `calc(${(lane / lanes) * 100}% + 2px)`,
                             right: "auto",
@@ -2026,7 +2403,7 @@ export default function Home() {
                           onClick={() => item.masked ? showToast(t("cal.privacyToast"))
                             : item.group ? void removeItem(item) : openEditEvent(item)}
                         >
-                          <span className="event-title" style={item.masked ? undefined : { color: `color-mix(in srgb, ${neonColor(item, categories, house)} 72%, #fff)`, textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{lockedIds.includes(item.id) ? `🔒 ${titleOf(item)}` : titleOf(item)}</span>
+                          <span className="event-title" style={item.masked ? undefined : { color: `color-mix(in srgb, ${neonColor(item, categories, house)} 72%, #fff)`, textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{titleOf(item)}</span>
                           <span className="event-time" style={item.masked ? undefined : { color: "rgba(255, 255, 255, 0.72)", textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{formatTime(item.start)} – {formatTime(item.end)}</span>
                         </button>
                       );
@@ -2075,7 +2452,7 @@ export default function Home() {
                 </div>
               )}
             </div>
-            <div className="calendar-footnote"><span><i className="footnote-dot" />{t("cal.total", { n: visibleItems.length })}</span><span>{t("cal.tz")}</span></div>
+            <div className="calendar-footnote"><span>{t("cal.total", { n: visibleItems.length })}</span><span>{t("cal.tz")}</span></div>
           </div>
 
           {mode === "personal" && userItems.some((item) => hiddenIds.includes(item.id)) && (
@@ -2083,10 +2460,10 @@ export default function Home() {
           )}
 
           <div className="below-calendar">
-            <div className="upcoming-title"><span className="upcoming-icon"><Icon name="clock" size={16} /></span><strong>{t("upcoming.title")}</strong><span>{t("upcoming.sub")}</span></div>
+            <div className="upcoming-title"><strong>{t("upcoming.title")}</strong><span>{t("upcoming.sub")}</span></div>
             <div className="upcoming-items">
               {visibleItems.slice(0, 3).map((item) => (
-                <div className="upcoming-item" key={`next-${item.id}`} style={{ ["--neon" as string]: neonColor(item, categories, house) }}><span className="upcoming-dot" style={{ backgroundColor: neonColor(item, categories, house) }} /><span className="upcoming-name" style={{ color: neonColor(item, categories, house) }}>{titleOf(item)}</span><span className="upcoming-date">{dateLabel(parseDateKey(item.date))}・{String(Math.floor(item.start)).padStart(2, "0")}:{item.start % 1 ? "30" : "00"}</span></div>
+                <div className="upcoming-item" key={`next-${item.id}`} style={{ ["--neon" as string]: neonColor(item, categories, house) }}><span className="upcoming-name" style={{ color: neonColor(item, categories, house) }}>{titleOf(item)}</span><span className="upcoming-date">{dateLabel(parseDateKey(item.date))}（{weekdayLabel(parseDateKey(item.date))}） {formatTime(item.start)}</span></div>
               ))}
             </div>
           </div>
@@ -2120,6 +2497,24 @@ export default function Home() {
           >
             {persona.name}
           </button>
+          <div className="assistant-mode-bar" role="group" aria-label={t("ai.chatScope")}>
+            <button
+              type="button"
+              className={`mode-pill ${mode === "personal" ? "active" : ""}`}
+              aria-pressed={mode === "personal"}
+              onClick={() => switchMode("personal")}
+            >
+              {t("nav.personal")}
+            </button>
+            <button
+              type="button"
+              className={`mode-pill ${mode === "group" ? "active" : ""}`}
+              aria-pressed={mode === "group"}
+              onClick={() => switchMode("group")}
+            >
+              {t("nav.group")}
+            </button>
+          </div>
           <div className="assistant-content">
             <div className="assistant-welcome">
               <div className="welcome-sparkle"><Icon name="sparkles" size={21} /></div>
@@ -2144,13 +2539,33 @@ export default function Home() {
               <div className="proposal-card">
                 <div className="proposal-heading"><span><Icon name="sparkles" size={16} />{t("proposal.title")}</span><button onClick={() => setProposal(null)} aria-label={t("proposal.cancelAria")}><Icon name="close" size={15} /></button></div>
                 <p className="proposal-note">{t("proposal.note")}</p>
+                {proposal.some((item) => item.fixed) && <p className="proposal-note">{t("proposal.fixedHorizon")}</p>}
+                <div className="proposal-table-wrap">
+                  <table className="proposal-summary-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">{t("proposal.tableDate")}</th>
+                        <th scope="col">{t("proposal.tableEvent")}</th>
+                        <th scope="col">{t("proposal.tableTime")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {proposal.map((item, index) => (
+                        <tr key={`summary-${index}`}>
+                          <td>{item.date ? `${dateLabel(parseDateKey(item.date))}（${weekdayLabel(parseDateKey(item.date))}）` : ""}</td>
+                          <td>{item.title}</td>
+                          <td>{formatTime(item.start)}–{formatTime(item.end)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
                 {proposal.map((item, index) => (
                   <div className="proposal-row" key={index}>
                     <span className="proposal-color" style={{ backgroundColor: neonColor(item, categories, house) }} />
                     <div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <input aria-label={t("proposal.titleAria")} className="proposal-input" value={item.title} onChange={(event) => updateProposal(index, { title: event.target.value })} />
-                        {item.locked && <span className="lock-badge">{t("proposal.locked")}</span>}
                       </div>
                       <div className="proposal-fields">
                         <input aria-label={t("proposal.dateAria")} className="proposal-input" type="date" min={todayKey} value={item.date} onChange={(event) => updateProposal(index, { date: event.target.value })} />
@@ -2160,7 +2575,7 @@ export default function Home() {
                         <input aria-label={t("proposal.startAria")} className="proposal-input" type="time" value={formatTime(item.start)} onChange={(event) => { if (event.target.value) updateProposal(index, { start: timeToHours(event.target.value) }); }} />
                         <input aria-label={t("proposal.endAria")} className="proposal-input" type="time" value={item.end >= 24 ? "00:00" : formatTime(item.end)} onChange={(event) => { if (event.target.value) updateProposal(index, { end: event.target.value === "00:00" ? 24 : timeToHours(event.target.value) }); }} />
                       </div>
-                      <small>{item.date ? weekdayLabel(parseDateKey(item.date)) : ""}・{item.date && hasProposalConflict(item) ? t("proposal.conflict") : t("proposal.ok")}</small>
+                      <small>{item.date ? `${dateLabel(parseDateKey(item.date))}（${weekdayLabel(parseDateKey(item.date))}）` : ""}｜{item.date && hasProposalConflict(item) ? t("proposal.conflict") : t("proposal.ok")}</small>
                     </div>
                     <button
                       type="button"
@@ -2173,6 +2588,31 @@ export default function Home() {
                   </div>
                 ))}
                 <div className="proposal-actions"><button className="proposal-cancel" onClick={() => setProposal(null)}>{t("proposal.cancel")}</button><button className="proposal-cancel" onClick={suggestAnother}>{t("proposal.another")}</button><button className="proposal-confirm" onClick={confirmProposal}><Icon name="check" size={15} />{t("proposal.confirm")}</button></div>
+              </div>
+            )}
+            {pendingReschedule && proposal && (
+              <div className="proposal-card" role="alert">
+                <div className="proposal-heading"><span>{t("x.rescheduleConfirmTitle")}</span></div>
+                <p className="proposal-note">{t("x.rescheduleConfirmBody")}</p>
+                {pendingReschedule.movements.map(({ item, date, start, end }) => (
+                  <div className="proposal-row" key={item.id}>
+                    <span className="proposal-color" style={{ backgroundColor: neonColor(item, categories, house) }} />
+                    <div>
+                      <strong>{item.title}</strong>
+                      <small>
+                        {dateLabel(parseDateKey(item.date))} {formatTime(item.start)}–{formatTime(item.end)}
+                        {" → "}
+                        {dateLabel(parseDateKey(date))} {formatTime(start)}–{formatTime(end)}
+                      </small>
+                    </div>
+                  </div>
+                ))}
+                <div className="proposal-actions">
+                  <button className="proposal-cancel" onClick={() => setPendingReschedule(null)}>{t("x.rescheduleCancel")}</button>
+                  <button className="proposal-confirm" onClick={() => void confirmRescheduleAndSave()}>
+                    <Icon name="check" size={15} />{t("x.rescheduleConfirm")}
+                  </button>
+                </div>
               </div>
             )}
             {deleteCandidates && (

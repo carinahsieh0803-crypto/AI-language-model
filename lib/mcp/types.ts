@@ -117,6 +117,7 @@ export type McpExecutionContext = {
   categoryNames?: string[];
   busyByDate?: BusyByDate;
   busyFor?: (dateKey: string) => TimeRange[][];
+  fixedBusyFor?: (dateKey: string) => TimeRange[][];
   events?: McpScheduleEvent[];
   studySessions?: StudySession[];
   completedStudyIds?: string[];

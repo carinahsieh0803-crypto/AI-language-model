@@ -45,10 +45,10 @@ export type StudyPlanFailure =
   | "insufficient-time";
 
 export type StudyPlanResult =
-  | { success: true; sessions: StudySession[]; totalHours: number }
+  | { success: true; sessions: StudySession[]; totalHours: number; shortfallHours?: number }
   | { success: false; reason: StudyPlanFailure; shortfallHours?: number };
 
-const DEFAULT_SESSION_HOURS = 2;
+const DEFAULT_SESSION_HOURS = 1;
 const DEFAULT_MAX_HOURS_PER_DAY = 4;
 const DEFAULT_WINDOW: TimeRange = { start: 8, end: 22 };
 
@@ -213,7 +213,7 @@ export function createStudyPlan(
       result = placeSessions(titles.length, context, { step: 0, direction: "backward" });
     }
   }
-  if (result.unplaced > 0) {
+  if (result.unplaced > 0 && result.placed.length === 0) {
     return {
       success: false,
       reason: "insufficient-time",
@@ -234,7 +234,12 @@ export function createStudyPlan(
     locked: true,
   }));
 
-  return { success: true, sessions, totalHours: sessions.length * sessionHours };
+  return {
+    success: true,
+    sessions,
+    totalHours: sessions.length * sessionHours,
+    ...(result.unplaced > 0 ? { shortfallHours: result.unplaced * sessionHours } : {}),
+  };
 }
 
 export function getStudyPlanFailureMessage(

@@ -19,6 +19,8 @@ export type SchedulingProposal = TimeRange & {
   title: string;
   category: string;
   date: string;
+  locked?: boolean;
+  fixed?: boolean;
 };
 
 export type AvailableScheduleSlot = TimeRange & {
@@ -122,9 +124,9 @@ function resolveWindow(text: string, durationHours: number): TimeRange | undefin
   return undefined;
 }
 
-function resolveCategory(title: string) {
-  if (/複習|讀書|學習|課程|作業|考試/.test(title)) return "學習";
-  if (/工作|專案|報告|會議|簡報|討論/.test(title)) return "工作";
+export function resolveSchedulingCategory(title: string) {
+  if (/學校|校園|上課|課程|課堂|課文|英文|語文|數學|微積分|物理|化學|生物|歷史|地理|講義|教材|作業|考試|讀書|看書|閱讀|學習|複習|自習|補習|研究|論文|學術|科目|章節/.test(title)) return "學習";
+  if (/工作|上班|公司|職場|專案|報告|會議|開會|簡報|討論|客戶|公務/.test(title)) return "工作";
   return "娛樂";
 }
 
@@ -152,6 +154,10 @@ export function isAvailabilityQuestion(input: string) {
 
 export function isAvailabilityFollowUp(input: string) {
   return /只有|其他天|別的時段|其他時間|還有嗎|還有呢/.test(input);
+}
+
+export function isRescheduleRequest(input: string) {
+  return /(?:改|換|移|挪|調整).{0,8}(?:行程|安排|時間|時段)|(?:把|將).{0,12}(?:行程|安排).{0,8}(?:改|換|移|挪)|(?:改到|移到|挪到|換到).{0,12}(?:時間|時段|其他)/.test(input);
 }
 
 export function isGroupScheduleShortcut(input: string) {
@@ -235,7 +241,7 @@ export function parseSchedulingRequest(
     const deadlineKey = /前/.test(segment) ? dateKey : globalDeadlineKey;
     tasks.push({
       title,
-      category: resolveCategory(title),
+      category: resolveSchedulingCategory(title),
       durationHours,
       dateKey: deadlineKey ? undefined : dateKey,
       deadlineKey,

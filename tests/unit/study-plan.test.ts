@@ -12,6 +12,7 @@ const baseGoal: StudyGoal = {
   subject: "作業系統",
   examDateKey: "2026-12-18",
   topics: ["行程管理", "記憶體管理", "檔案系統"],
+  sessionHours: 2,
 };
 
 function planOrThrow(goal: StudyGoal, busy = {}) {
@@ -57,7 +58,15 @@ describe("AI 管家讀書計畫策略", () => {
     expect(sessions.every((session) => session.dateKey < "2026-12-18")).toBe(true);
   });
 
-  it("AC-2.5-4 優先安排策略空檔不足時回報缺少的小時數，且不產生部分提案", () => {
+  it("每次時長未指定時，預設以一小時安排", () => {
+    const result = createStudyPlan({ ...baseGoal, sessionHours: undefined }, {}, now);
+    if (!result.success) throw new Error(`plan failed: ${result.reason}`);
+
+    expect(result.sessions).toHaveLength(4);
+    expect(result.sessions.every((session) => session.end - session.start === 1)).toBe(true);
+  });
+
+  it("AC-2.5-4 優先安排策略空檔不足時先回傳可行提案並回報缺少的小時數", () => {
     const result = createStudyPlan(
       {
         ...baseGoal,
@@ -69,7 +78,8 @@ describe("AI 管家讀書計畫策略", () => {
       now,
     );
 
-    expect(result).toEqual({ success: false, reason: "insufficient-time", shortfallHours: 4 });
+    expect(result).toMatchObject({ success: true, shortfallHours: 4 });
+    if (result.success) expect(result.sessions.length).toBeGreaterThan(0);
   });
 
   it("AC-2.5-5 優先安排策略下還有沒念完的複習時，拒絕提議娛樂並指出該先念哪個", () => {

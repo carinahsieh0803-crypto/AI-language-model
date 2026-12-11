@@ -2,6 +2,7 @@ import { isDeleteRequest } from "./ai-butler";
 import {
   isAvailabilityFollowUp,
   isAvailabilityQuestion,
+  isRescheduleRequest,
   parseAvailabilityDuration,
 } from "./ai-scheduling";
 import { formatReplyWithPersona, DEFAULT_AI_PERSONA, type AiPersona } from "./ai-persona";
@@ -30,6 +31,7 @@ export type ButlerProposalItem = {
   start: number;
   end: number;
   locked?: boolean;
+  fixed?: boolean;
 };
 
 export type ButlerAgentResponse = {
@@ -70,13 +72,16 @@ function parseSimpleCount(raw: string): number {
   return 0;
 }
 
-function resolveExamDateKey(month: number, day: number, now: Date): string | null {
+function resolveExamDateKey(month: number, day: number, now: Date, year?: number): string | null {
   const today = parseDateKey(getDateKey(now));
-  let candidate = new Date(today.getFullYear(), month - 1, day, 12);
-  if (candidate.getMonth() !== month - 1 || candidate.getDate() !== day) {
+  const resolvedYear = year ?? today.getFullYear();
+  let candidate = new Date(resolvedYear, month - 1, day, 12);
+  if (candidate.getFullYear() !== resolvedYear
+    || candidate.getMonth() !== month - 1
+    || candidate.getDate() !== day) {
     return null;
   }
-  if (today.getTime() - candidate.getTime() > 180 * 86_400_000) {
+  if (year === undefined && today.getTime() - candidate.getTime() > 180 * 86_400_000) {
     candidate = new Date(today.getFullYear() + 1, month - 1, day, 12);
   }
   return getDateKey(candidate);
@@ -226,7 +231,8 @@ export function resolveTargetDateKeys(
 
 export function isStudyPlanRequest(text: string): boolean {
   return /讀書計畫|讀書計劃|複習計畫|複習計劃|考前|要考|考試/.test(text)
-    && (/(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})/.test(text) || /章|主題|範圍/.test(text));
+    && (/\d{4}\s*(?:[-/年])\s*\d{1,2}\s*(?:[-/月])\s*\d{1,2}|\d{1,2}\s*(?:月|\/)\s*\d{1,2}/.test(text)
+      || /章|主題|範圍/.test(text));
 }
 
 export function parseStudyPlanInstruction(
@@ -236,13 +242,20 @@ export function parseStudyPlanInstruction(
 ): { ok: true; data: ParsedStudyRequest } | { ok: false; reply: string } {
   const normalized = text.normalize("NFKC");
 
-  const dateMatch = normalized.match(/(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?/);
+  const fullDateMatch = normalized.match(/(\d{4})\s*(?:[-/年])\s*(\d{1,2})\s*(?:[-/月])\s*(\d{1,2})\s*日?/);
+  const shortDateMatch = fullDateMatch
+    ? null
+    : normalized.match(/(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?/);
+  const dateMatch = fullDateMatch ?? shortDateMatch;
   if (!dateMatch) {
     return { ok: false, reply: "請告訴我考試日期（例如「12/18」），我才能幫你倒數排程。" };
   }
-  const examDateKey = resolveExamDateKey(Number(dateMatch[1]), Number(dateMatch[2]), now);
+  const year = fullDateMatch ? Number(fullDateMatch[1]) : undefined;
+  const month = Number(fullDateMatch ? fullDateMatch[2] : shortDateMatch?.[1]);
+  const day = Number(fullDateMatch ? fullDateMatch[3] : shortDateMatch?.[2]);
+  const examDateKey = resolveExamDateKey(month, day, now, year);
   if (!examDateKey) {
-    return { ok: false, reply: `沒有 ${dateMatch[1]}/${dateMatch[2]} 這個日期，請確認考試日期。` };
+    return { ok: false, reply: `沒有 ${month}/${day} 這個日期，請確認考試日期。` };
   }
 
   let mode: PlanMode = defaultMode;
@@ -250,9 +263,11 @@ export function parseStudyPlanInstruction(
   if (/爽爽模式|輕鬆模式|平均分散/.test(normalized)) mode = "chill";
 
   let sessionHours: number | undefined;
-  const sessionMatch = normalized.match(/每次\s*(\d+(?:\.\d+)?)\s*(?:小時|hr|h)/i);
+  const sessionMatch = normalized.match(/每次\s*(\d+(?:\.\d+)?|[一二兩三四五六七八九十]+)\s*(?:小時|hr|h)/i);
   if (sessionMatch) {
-    sessionHours = Number(sessionMatch[1]);
+    sessionHours = /^\d/.test(sessionMatch[1])
+      ? Number(sessionMatch[1])
+      : parseSimpleCount(sessionMatch[1]);
   }
 
   const chapterMatch = normalized.match(/(?:總共|共|有)?\s*(\d+|[一二兩三四五六七八九十]+)\s*章/);
@@ -269,17 +284,26 @@ export function parseStudyPlanInstruction(
 
   // 擷取科目名稱：優先找「考<科目>」
   let subject = "";
-  const examSubjectMatch = normalized.match(/(?:要考|考)\s*([^，,。.；;\d]+?)(?=[，,。.；;\s]|總共|共|有|$)/);
-  if (examSubjectMatch) {
-    subject = examSubjectMatch[1]
-      .replace(/^(?:的|科目)/, "")
-      .replace(/(?:的)?(?:讀書計畫|讀書計劃|複習計畫|複習計劃|考試)$/, "")
-      .trim();
-  }
-  if (!subject) {
-    const planSubjectMatch = normalized.match(/安排\s*([^，,。.；;]+?)(?:的)?(?:讀書計畫|讀書計劃|複習計畫|複習計劃)/);
-    if (planSubjectMatch) subject = planSubjectMatch[1].trim();
-  }
+  const subjectText = normalized
+    .replace(/\d{4}\s*(?:[-/年])\s*\d{1,2}\s*(?:[-/月])\s*\d{1,2}\s*日?/g, " ")
+    .replace(/\d{1,2}\s*(?:月|\/)\s*\d{1,2}\s*[日號]?/g, " ");
+  const examSubjectMatch = subjectText.match(/(?:要考|將考|會考|考)(?!試)\s*([^，,。.；;\d]+?)(?=[，,。.；;\s]|總共|共|有|$)/);
+  const subjectBeforeExamMatch = subjectText.match(/([^，,。.；;\d]+?)\s*考試/);
+  const planSubjectMatch = subjectText.match(/安排\s*([^，,。.；;]+?)(?:的)?(?:讀書計畫|讀書計劃|複習計畫|複習計劃)/);
+  const cleanSubject = (candidate: string | undefined) => candidate
+    ?.replace(/\d{4}\s*(?:[-/年])\s*\d{1,2}\s*(?:[-/月])\s*\d{1,2}\s*日?/g, " ")
+    .replace(/\d{1,2}\s*(?:月|\/)\s*\d{1,2}\s*[日號]?/g, " ")
+    .replace(/^(?:(?:我|在|於|要|將|考試|科目|考|是)\s*)+/, "")
+    .replace(/\s+/g, " ")
+    .replace(/^(?:的|科目)/, "")
+    .replace(/(?:(?:在|於|要|的|考試|考)\s*)+$/, "")
+    .replace(/(?:的)?(?:讀書計畫|讀書計劃|複習計畫|複習計劃|考試)$/, "")
+    .trim() ?? "";
+  subject = [
+    examSubjectMatch?.[1],
+    planSubjectMatch?.[1],
+    subjectBeforeExamMatch?.[1],
+  ].map(cleanSubject).find(Boolean) ?? "";
   if (!subject) {
     return { ok: false, reply: "請告訴我考試科目名稱（例如「12/18 要考作業系統，共 8 章」）。" };
   }
@@ -382,7 +406,9 @@ export async function runButlerWithMcp(options: {
     };
   }
 
-  const isFollowUp = Boolean(options.lastAvailabilityQuery) && isAvailabilityFollowUp(text);
+  const isFollowUp = Boolean(options.lastAvailabilityQuery)
+    && isAvailabilityFollowUp(text)
+    && !isRescheduleRequest(text);
   if ((isAvailabilityQuestion(text) || isFollowUp) && hasTool("find_available_slots")) {
     const needsGroup = isFollowUp
       ? options.lastAvailabilityQuery!.isGroupQuery
@@ -492,7 +518,10 @@ export async function runButlerWithMcp(options: {
       locked: true,
     }));
 
-    const baseReply = `${result.content[0]?.text ?? ""} 請確認以下排程提案，確認後才會寫入行事曆並鎖定讀書時段。`;
+    const defaultDurationHint = parsed.data.sessionHours === undefined
+      ? " 未指定每次時長，先以每次 1 小時為基準安排。"
+      : "";
+    const baseReply = `${result.content[0]?.text ?? ""}${defaultDurationHint} 請確認以下排程提案，確認後才會寫入行事曆並鎖定讀書時段。`;
     return {
       reply: formatReplyWithPersona(baseReply, persona),
       discoveredTools,

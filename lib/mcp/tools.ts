@@ -71,7 +71,7 @@ export function createRiriMcpServer() {
             enum: ["chill", "parent"],
             description: "讀書計畫策略：chill（平均分散）或 parent（優先安排讀書）",
           },
-          sessionHours: { type: "number", description: "每次複習時數（預設 2 小時）" },
+          sessionHours: { type: "number", description: "每次複習時數（預設 1 小時）" },
           maxHoursPerDay: { type: "number", description: "每日最多複習時數（預設 4 小時）" },
         },
         required: ["subject", "examDateKey"],
@@ -118,13 +118,16 @@ export function createRiriMcpServer() {
       }
 
       return okResult(
-        `已用「${PLAN_STRATEGY_LABELS[mode]}」為「${subject}」產生 ${result.sessions.length} 筆倒數複習時段（共 ${result.totalHours} 小時，皆為鎖定狀態）。`,
+        result.shortfallHours
+          ? `已用「${PLAN_STRATEGY_LABELS[mode]}」先為「${subject}」安排 ${result.sessions.length} 筆倒數複習時段（共 ${result.totalHours} 小時），期限內還缺 ${result.shortfallHours} 小時；確認後才會寫入。`
+          : `已用「${PLAN_STRATEGY_LABELS[mode]}」為「${subject}」產生 ${result.sessions.length} 筆倒數複習時段（共 ${result.totalHours} 小時，皆為鎖定狀態）。`,
         {
           subject,
           examDateKey,
           mode,
           modeLabel: PLAN_STRATEGY_LABELS[mode],
           totalHours: result.totalHours,
+          shortfallHours: result.shortfallHours ?? 0,
           sessions: result.sessions,
         },
       );
@@ -272,6 +275,7 @@ export function createRiriMcpServer() {
       const result = planFromMessage(text, {
         viewDateKeys,
         busyFor: defaultBusyFor(context),
+        fixedBusyFor: context.fixedBusyFor,
         categoryNames: context.categoryNames,
         defaultTitle: context.defaultTitle,
         now,

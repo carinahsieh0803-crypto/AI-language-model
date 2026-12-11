@@ -47,8 +47,113 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     expect(res.toolRecords[0].isError).toBe(false);
     expect(res.proposals).toHaveLength(9);
     expect(res.proposals?.every((p) => p.locked === true)).toBe(true);
+    expect(res.proposals?.every((p) => p.end - p.start === 1)).toBe(true);
+    expect(res.reply).toContain("未指定每次時長，先以每次 1 小時為基準安排");
     expect(res.reply).toContain("收到！");
     expect(res.reply).toContain("今天也要加油喔！");
+  });
+
+  it("AC-2.1-1 creates a study-plan proposal from a conversational full-date request", async () => {
+    const text = "作業系統 2026/12/19 考試，總共 8 章，每次兩小時，幫我安排讀書計畫。";
+    const parsed = parseStudyPlanInstruction(text, "chill", now);
+    expect(parsed).toMatchObject({
+      ok: true,
+      data: {
+        subject: "作業系統",
+        examDateKey: "2026-12-19",
+        chapterCount: 8,
+        sessionHours: 2,
+      },
+    });
+
+    const server = createRiriMcpServer();
+    const client = new McpClient(new InProcessMcpTransport(server, () => ({ now })));
+    const result = await runButlerWithMcp({ text, mcpClient: client, now });
+
+    expect(result.toolRecords[0]?.toolName).toBe("create_study_plan");
+    expect(result.proposals).toHaveLength(9);
+    expect(result.proposals?.every((proposal) => proposal.locked)).toBe(true);
+    expect(result.proposals?.every((proposal) => proposal.date < "2026-12-19")).toBe(true);
+  });
+
+  it("extracts the subject from a compact exam request", () => {
+    expect(parseStudyPlanInstruction("英文在12/14要考試有五章節", "chill", now)).toMatchObject({
+      ok: true,
+      data: {
+        subject: "英文",
+        examDateKey: "2026-12-14",
+        chapterCount: 5,
+      },
+    });
+  });
+
+  it("AC-2.1-1 schedules a conversational task on an explicitly dated day", async () => {
+    const server = createRiriMcpServer();
+    const client = new McpClient(new InProcessMcpTransport(server, () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "幫我安排 2026-12-19 下午 3 點讀書 2 小時",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.toolRecords[0]?.toolName).toBe("schedule_tasks");
+    expect(result.proposals?.[0]).toMatchObject({
+      title: "讀書",
+      date: "2026-12-19",
+      start: 15,
+      end: 17,
+    });
+  });
+
+  it("splits a counted reading request into one proposal per lesson within the stated week", async () => {
+    const server = createRiriMcpServer();
+    const client = new McpClient(new InProcessMcpTransport(server, () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "我要讀八課課文幫我排時間 一週內讀完",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals).toHaveLength(8);
+    expect(result.proposals?.map((proposal) => proposal.title)).toEqual(
+      Array.from({ length: 8 }, (_, index) => `課文（第 ${index + 1} 課）`),
+    );
+    expect(result.proposals?.every((proposal) => (
+      proposal.category === "學習"
+      && proposal.date >= "2026-12-09"
+      && proposal.date < "2026-12-16"
+    ))).toBe(true);
+  });
+
+  it("rejects a requested start time that has already passed today", async () => {
+    const server = createRiriMcpServer();
+    const client = new McpClient(new InProcessMcpTransport(server, () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "今天 9 點吃飯",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals).toBeUndefined();
+    expect(result.reply).toContain("時間已經過了");
+  });
+
+  it("uses a copied long availability range as a window and classifies a meal as entertainment", async () => {
+    const server = createRiriMcpServer();
+    const client = new McpClient(new InProcessMcpTransport(server, () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "週日 12月13日 13:00–24:00。吃飯",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals?.[0]).toMatchObject({
+      title: "吃飯",
+      category: "娛樂",
+      date: "2026-12-13",
+      start: 13,
+      end: 14,
+    });
   });
 
   it("blocks entertainment in parent mode when unfinished study sessions exist", async () => {
@@ -110,6 +215,89 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     expect(res.proposals?.every((p) => p.start >= 18 && p.end <= 24)).toBe(true);
     const monday = res.proposals?.find((p) => p.date === "2026-12-14");
     expect(monday).toMatchObject({ start: 19, end: 20 });
+  });
+
+  it("routes a fixed-time reschedule request to scheduling instead of availability follow-up", async () => {
+    const viewDateKeys = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(2026, 11, 9 + index, 12);
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    });
+    const client = new McpClient(
+      new InProcessMcpTransport(createRiriMcpServer(), () => ({
+        now,
+        viewDateKeys,
+        events: [
+          { id: "flexible", title: "晚餐", category: "娛樂", date: "2026-12-10", start: 8, end: 10 },
+        ],
+        fixedBusyFor: () => [[]],
+      })),
+    );
+    const result = await runButlerWithMcp({
+      text: "接下來固定每天早上 8 點到 10 點上英文課，把原行程改到其他時間段",
+      mcpClient: client,
+      now,
+      viewDateKeys,
+      lastAvailabilityQuery: {
+        dateKeys: viewDateKeys,
+        durationHours: 2,
+        isGroupQuery: false,
+        groupId: null,
+        groupName: null,
+        periodLabel: "本週",
+      },
+    });
+
+    expect(result.toolRecords[0]?.toolName).toBe("schedule_tasks");
+    expect(result.proposals?.length).toBeGreaterThan(0);
+    expect(result.proposals?.every((item) => item.locked && item.fixed && item.category === "學習")).toBe(true);
+    expect(result.proposals?.some((item) => item.date === "2026-12-10" && item.start === 8 && item.end === 10)).toBe(true);
+  });
+
+  it("schedules study before work when both have the same deadline", async () => {
+    const client = new McpClient(new InProcessMcpTransport(createRiriMcpServer(), () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "明天安排工作報告 1 小時，明天安排讀書 1 小時",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals?.map(({ category, start }) => ({ category, start }))).toEqual([
+      { category: "學習", start: 8 },
+      { category: "工作", start: 9 },
+    ]);
+  });
+
+  it("uses the sooner deadline ahead of category priority", async () => {
+    const client = new McpClient(new InProcessMcpTransport(createRiriMcpServer(), () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "12/25 前讀書 1 小時，12/15 前工作報告 1 小時",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals?.[0]?.category).toBe("工作");
+    expect(result.proposals?.[0]?.date).toBe("2026-12-09");
+  });
+
+  it("reports remaining days when the deadline has no available time", async () => {
+    const client = new McpClient(
+      new InProcessMcpTransport(createRiriMcpServer(), () => ({
+        now,
+        busyByDate: {
+          "2026-12-09": [{ start: 6, end: 24 }],
+          "2026-12-10": [{ start: 6, end: 24 }],
+        },
+      })),
+    );
+    const result = await runButlerWithMcp({
+      text: "12/11 前安排讀書 2 小時",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals).toBeUndefined();
+    expect(result.reply).toContain("期限還剩 2 天");
+    expect(result.reply).toContain("期限內沒有足夠空檔");
   });
 
   it("supports '刪除所有' and listing events via MCP list_events", async () => {
