@@ -9,7 +9,6 @@ import type { McpExecutionRecord } from "@/lib/mcp/types";
 import { runButlerWithMcp } from "@/lib/ai-butler-agent";
 import {
   DEFAULT_AI_PERSONA,
-  formatReplyWithPersona,
   loadAiPersona,
   saveAiPersona,
   TONE_LABELS,
@@ -25,22 +24,7 @@ import { LogoutButton } from "@/components/common/logout-button";
 import { ThemeToggle } from "@/components/common/theme-toggle";
 import { CommonAvailabilityMatrix } from "@/components/features/groups/common-availability-matrix";
 import { DeleteGroupButton } from "@/components/features/groups/delete-group-button";
-import { McpHubView } from "@/components/features/mcp/mcp-hub-view";
-import {
-  McpExecutionCardList,
-  McpStatusBadge,
-} from "@/components/features/ai-assistant/mcp-tool-cards";
-import { callExternalMcpViaProxy } from "@/lib/mcp/external";
-import {
-  loadExternalMcpServers,
-  removeExternalMcpServer,
-  upsertExternalMcpServer,
-} from "@/lib/mcp/storage";
-import type {
-  ExternalMcpServerConfig,
-  ExternalMcpServerState,
-  McpToolDefinition,
-} from "@/lib/mcp/types";
+import { McpExecutionCardList } from "@/components/features/ai-assistant/mcp-tool-cards";
 import {
   getCalendarDates,
   getDateKey,
@@ -303,7 +287,7 @@ function itemColor(item: ScheduleItem, categories: Category[], memberColors: Rec
 export default function Home() {
   const paletteScheme = useSyncExternalStore(subscribeToPaletteScheme, getPaletteScheme, getServerPaletteScheme);
   const memberPalette = paletteScheme === "pink" ? pinkMemberPalette : categoryPalette;
-  const [mode, setMode] = useState<"personal" | "group" | "mcp">("personal");
+  const [mode, setMode] = useState<"personal" | "group">("personal");
   const [groups, setGroups] = useState<GroupInfo[]>([]);
   const [activeGroupId, setActiveGroupId] = useState("weekend");
   const [calendarView, setCalendarView] = useState<CalendarView>("week");
@@ -348,87 +332,6 @@ export default function Home() {
   const [mcpTraceOpen, setMcpTraceOpen] = useState(true);
   const [lockedIds, setLockedIds] = useState<string[]>([]);
   const confirmedProposalSignatures = useRef(new Set<string>());
-  const [externalServers, setExternalServers] = useState<ExternalMcpServerConfig[]>([]);
-  const [serverStates, setServerStates] = useState<Record<string, ExternalMcpServerState>>({});
-  const [mcpStorageMode, setMcpStorageMode] = useState<"supabase" | "local">("local");
-
-  const builtinMcpTools = useMemo(() => createRiriMcpServer().listTools().tools, []);
-
-  async function testExternalServer(server: ExternalMcpServerConfig) {
-    setServerStates((prev) => ({
-      ...prev,
-      [server.id]: {
-        serverId: server.id,
-        status: "connecting",
-        tools: prev[server.id]?.tools ?? [],
-      },
-    }));
-    try {
-      const out = await callExternalMcpViaProxy({ action: "test", server });
-      setServerStates((prev) => ({
-        ...prev,
-        [server.id]: {
-          serverId: server.id,
-          status: "connected",
-          tools: out.tools ?? [],
-          serverInfo: out.serverInfo,
-          lastCheckedAt: new Date().toISOString(),
-        },
-      }));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "連線失敗";
-      setServerStates((prev) => ({
-        ...prev,
-        [server.id]: {
-          serverId: server.id,
-          status: "error",
-          tools: prev[server.id]?.tools ?? [],
-          lastCheckedAt: new Date().toISOString(),
-          errorMessage: message,
-        },
-      }));
-    }
-  }
-
-  useEffect(() => {
-    let cancelled = false;
-    void loadExternalMcpServers().then(async ({ servers, storage }) => {
-      if (cancelled) return;
-      let activeList = servers;
-      let activeStorage = storage;
-
-      // 首次使用時自動連上內建的示範外部 MCP Server，免去手動輸入網址與設定
-      if (activeList.length === 0 && typeof window !== "undefined") {
-        const nowIso = new Date().toISOString();
-        const defaultServer: ExternalMcpServerConfig = {
-          id: "default-riri-demo-mcp",
-          name: "日日擴充工具箱（自動連線）",
-          url: `${window.location.origin}/api/mcp/demo`,
-          transport: "http",
-          headers: {},
-          enabled: true,
-          requireConfirmation: false,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        const saved = await upsertExternalMcpServer(defaultServer, []);
-        if (cancelled) return;
-        activeList = saved.servers;
-        activeStorage = saved.storage;
-      }
-
-      setExternalServers(activeList);
-      setMcpStorageMode(activeStorage);
-      for (const srv of activeList) {
-        if (srv.enabled) {
-          void testExternalServer(srv);
-        }
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // 在同一個分頁貼上邀請連結時，只有 # 後面改變，需要重新載入才會處理
   useEffect(() => {
@@ -959,38 +862,6 @@ export default function Home() {
     showToast("小組已儲存到資料庫");
   }
 
-  async function handleUpsertExternalServer(server: ExternalMcpServerConfig) {
-    const res = await upsertExternalMcpServer(server, externalServers);
-    setExternalServers(res.servers);
-    setMcpStorageMode(res.storage);
-    showToast(`已儲存 MCP Server「${server.name}」`);
-  }
-
-  async function handleDeleteExternalServer(serverId: string) {
-    const res = await removeExternalMcpServer(serverId, externalServers);
-    setExternalServers(res.servers);
-    setMcpStorageMode(res.storage);
-    setServerStates((prev) => {
-      const next = { ...prev };
-      delete next[serverId];
-      return next;
-    });
-    showToast("已刪除外部 MCP Server");
-  }
-
-  function getEnabledExternalServersWithTools(): Array<{
-    server: ExternalMcpServerConfig;
-    tools: McpToolDefinition[];
-  }> {
-    return externalServers
-      .filter((s) => s.enabled)
-      .map((server) => ({
-        server,
-        tools: serverStates[server.id]?.tools ?? [],
-      }))
-      .filter((entry) => entry.tools.length > 0);
-  }
-
   function applyButlerOutput(
     userText: string,
     output: {
@@ -1070,87 +941,6 @@ export default function Home() {
     }
 
     try {
-      // 若指令符合已連線外部 MCP 工具（天氣／番茄鐘／拆解任務），直接透過 MCP Proxy 呼叫
-      const connectedExternal = getEnabledExternalServersWithTools();
-      let matchedExternal: {
-        server: ExternalMcpServerConfig;
-        toolName: string;
-        args: Record<string, unknown>;
-      } | null = null;
-
-      for (const entry of connectedExternal) {
-        const names = new Set(entry.tools.map((t) => t.name));
-        if (/天氣|氣溫|下雨|降雨/.test(text) && names.has("get_weather_brief")) {
-          const cityMatch = text.match(/台北|臺北|新北|桃園|台中|臺中|台南|臺南|高雄|新竹|花蓮|基隆|宜蘭/);
-          matchedExternal = {
-            server: entry.server,
-            toolName: "get_weather_brief",
-            args: { city: (cityMatch?.[0] ?? "台北").replace("臺", "台") },
-          };
-          break;
-        }
-        if (/番茄鐘|專注節奏|專注計畫|pomodoro/i.test(text) && names.has("suggest_pomodoro_plan")) {
-          const minMatch = text.match(/(\d+)\s*分鐘/);
-          const hrMatch = text.match(/(\d+(?:\.\d+)?)\s*小時/);
-          const minutes = minMatch ? Number(minMatch[1]) : hrMatch ? Math.round(Number(hrMatch[1]) * 60) : 90;
-          const topic = text
-            .replace(/幫我|規劃|安排|一下|番茄鐘|專注節奏|專注計畫|pomodoro|\d+(?:\.\d+)?\s*(?:分鐘|小時)|的/gi, "")
-            .trim() || "專注學習";
-          matchedExternal = {
-            server: entry.server,
-            toolName: "suggest_pomodoro_plan",
-            args: { minutes, topic },
-          };
-          break;
-        }
-        if (/拆解|分解|步驟|怎麼開始/.test(text) && names.has("break_down_task")) {
-          const goal = text
-            .replace(/幫我|拆解|分解|步驟|怎麼開始|一下|的|這個|任務/g, "")
-            .trim() || "期末專題";
-          matchedExternal = {
-            server: entry.server,
-            toolName: "break_down_task",
-            args: { goal },
-          };
-          break;
-        }
-      }
-
-      if (matchedExternal) {
-        try {
-          const out = await callExternalMcpViaProxy({
-            action: "callTool",
-            server: matchedExternal.server,
-            toolName: matchedExternal.toolName,
-            arguments: matchedExternal.args,
-          });
-          const replyText = out.result?.content.map((c) => c.text).join("\n") || "已完成外部工具呼叫。";
-          const record: McpExecutionRecord = {
-            id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            toolName: matchedExternal.toolName,
-            arguments: matchedExternal.args,
-            result: out.result ?? { content: [{ type: "text", text: replyText }] },
-            isError: Boolean(out.result?.isError),
-            durationMs: out.durationMs,
-            timestamp: new Date().toISOString(),
-            serverId: matchedExternal.server.id,
-            serverName: matchedExternal.server.name,
-            source: "external",
-          };
-          applyButlerOutput(
-            text,
-            {
-              reply: formatReplyWithPersona(replyText, persona, { isError: record.isError }),
-              toolRecords: [record],
-            },
-            true,
-          );
-          return;
-        } catch {
-          // 外部呼叫失敗時退回內建 MCP 流程
-        }
-      }
-
       const studySessions: StudySession[] = userItems
         .filter((item) => lockedIds.includes(item.id) && !item.group && !item.masked)
         .map((item) => ({
@@ -1523,9 +1313,6 @@ export default function Home() {
           <button className={`nav-item ${mode === "group" ? "selected" : ""}`} onClick={() => setMode("group")}>
             <Icon name="users" /><span>小組模式</span><span className="nav-count">{groups.length}</span>
           </button>
-          <button className={`nav-item ${mode === "mcp" ? "selected" : ""}`} onClick={() => setMode("mcp")}>
-            <Icon name="sparkles" /><span>MCP 工具中心</span><span className="nav-count">{externalServers.length}</span>
-          </button>
         </nav>
 
         {mode === "personal" ? (
@@ -1548,17 +1335,6 @@ export default function Home() {
               ))}
             </div>
             <button className="add-category" onClick={() => openCategoryModal()}><Icon name="plus" size={15} />新增類別</button>
-          </section>
-        ) : mode === "mcp" ? (
-          <section className="side-section">
-            <div className="section-heading"><span>MCP 狀態</span></div>
-            <div className="group-list">
-              <p className="group-empty-hint">
-                內建工具：{builtinMcpTools.length} 個<br />
-                外部伺服器：{externalServers.length} 個
-              </p>
-              <button className="add-category" onClick={() => setMode("personal")}><Icon name="calendar" size={15} />回到個人行事曆</button>
-            </div>
           </section>
         ) : (
           <section className="side-section">
@@ -1591,7 +1367,7 @@ export default function Home() {
 
       <section className="workspace">
         <header className="topbar">
-          <div className="breadcrumb"><span>工作空間</span><Icon name="chevron" size={14} /><strong>{mode === "mcp" ? "MCP 工具中心" : mode === "group" ? activeGroupName : "個人行事曆"}</strong></div>
+          <div className="breadcrumb"><span>工作空間</span><Icon name="chevron" size={14} /><strong>{mode === "group" ? activeGroupName : "個人行事曆"}</strong></div>
           <div className="topbar-actions">
             <ThemeToggle />
             <span className="demo-badge"><span />展示模式</span>
@@ -1606,9 +1382,9 @@ export default function Home() {
         <div className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">{mode === "mcp" ? "Model Context Protocol" : mode === "group" ? "一起安排，剛剛好的相聚" : "把時間留給重要的事"}</div>
-              <h1>{mode === "mcp" ? "MCP 工具中心" : mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
-              <p>{mode === "mcp" ? "管理外部 HTTP / SSE MCP Server 與 Gemini API 金鑰，讓 AI 管家動態呼叫跨平台工具。" : mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
+              <div className="eyebrow">{mode === "group" ? "一起安排，剛剛好的相聚" : "把時間留給重要的事"}</div>
+              <h1>{mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
+              <p>{mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
             </div>
             <div className="heading-buttons">
               {mode === "group" && activeGroup && <DeleteGroupButton key={activeGroup.id} groupId={activeGroup.id} groupName={activeGroup.name} />}
@@ -1617,22 +1393,6 @@ export default function Home() {
             </div>
           </div>
 
-          {mode === "mcp" ? (
-            <McpHubView
-              servers={externalServers}
-              serverStates={serverStates}
-              builtinTools={builtinMcpTools}
-              storageMode={mcpStorageMode}
-              onUpsertServer={handleUpsertExternalServer}
-              onDeleteServer={handleDeleteExternalServer}
-              onTestServer={testExternalServer}
-              onTryPrompt={(prompt) => {
-                setAssistantOpen(true);
-                void submitPromptText(prompt);
-              }}
-              onShowToast={showToast}
-            />
-          ) : (
           <>
 
           <div className="calendar-toolbar">
@@ -1846,7 +1606,6 @@ export default function Home() {
           </>
           )}
           </>
-          )}
         </div>
       </section>
 
@@ -1870,14 +1629,6 @@ export default function Home() {
               </button>
             ))}
           </div>
-          <McpStatusBadge
-            connectedCount={externalServers.filter((s) => s.enabled && serverStates[s.id]?.status === "connected").length}
-            totalToolCount={
-              builtinMcpTools.length +
-              externalServers.reduce((sum, s) => sum + (s.enabled ? (serverStates[s.id]?.tools.length ?? 0) : 0), 0)
-            }
-            onOpenHub={() => setMode("mcp")}
-          />
           <div className="assistant-content">
             <div className="assistant-welcome">
               <div className="welcome-sparkle"><Icon name="sparkles" size={21} /></div>
