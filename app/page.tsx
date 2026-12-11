@@ -1,6 +1,17 @@
 "use client";
 
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  categoryLabel,
+  formatDateLabel,
+  formatMonthYear,
+  formatWeekdayLabel,
+  getLang,
+  translate,
+  useLanguage,
+  WEEKDAY_NAMES,
+  type TranslationKey,
+} from "@/lib/i18n";
 import { createClient } from "@/lib/supabase/client";
 import { isGroupScheduleShortcut } from "@/lib/ai-scheduling";
 import { createRiriMcpServer } from "@/lib/mcp/tools";
@@ -106,7 +117,6 @@ const initialItems: SeedScheduleItem[] = [
   { id: "b3", title: "忙碌中", category: "忙碌中", weekday: 3, start: 10, end: 12, masked: true, groupId: "weekend", ownerId: "member-2" },
 ];
 
-const weekdays = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"];
 const DAY_START = 6;
 const HOUR_HEIGHT = 66;
 const hours = Array.from({ length: 24 - DAY_START }, (_, index) => index + DAY_START);
@@ -189,14 +199,6 @@ function Icon({
       {paths[name]}
     </svg>
   );
-}
-
-function dateLabel(date: Date) {
-  return `${date.getMonth() + 1}月${date.getDate()}日`;
-}
-
-function weekdayLabel(date: Date) {
-  return weekdays[(date.getDay() + 6) % 7];
 }
 
 function formatTime(hour: number) {
@@ -518,8 +520,13 @@ export default function Home() {
     root.setProperty("--neon-muted", NEON_MUTED);
     root.setProperty("--neon-circle", NEON_PALETTES[house][0]);
   }, [house]);
-  // 中文介面：讓 CSS 的 html[lang^="zh"] 字體規則（霞鶩文楷 / 思源宋體）生效
-  useEffect(() => { document.documentElement.lang = "zh-Hant"; }, []);
+  const { lang, setLang, t } = useLanguage();
+  // 掛載時只跑一次的流程（載入資料）使用，永遠取得「當下」的語言
+  const tn = (key: TranslationKey, params?: Record<string, string | number>) => translate(getLang(), key, params);
+  const dateLabel = (date: Date) => formatDateLabel(date, lang);
+  const weekdayLabel = (date: Date) => formatWeekdayLabel(date, lang);
+  const catLabel = (name: string) => categoryLabel(name, lang);
+  const titleOf = (item: { title: string; masked?: boolean }) => (item.masked ? t("cat.busy") : item.title);
   const memberPalette = paletteScheme === "pink" ? pinkMemberPalette : categoryPalette;
   const [mode, setMode] = useState<"personal" | "group">("personal");
   const [groups, setGroups] = useState<GroupInfo[]>([]);
@@ -530,7 +537,8 @@ export default function Home() {
   const [visibleCategories, setVisibleCategories] = useState<string[]>(initialCategories.map((item) => item.name).concat("運動"));
   const [userItems, setUserItems] = useState<ScheduleItem[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
-  const [profileName, setProfileName] = useState("使用者");
+  const [profileName, setProfileName] = useState("");
+  const userName = profileName || t("side.defaultUser");
   const supabase = useMemo(() => createClient(), []);
   const [modal, setModal] = useState<ModalName>(null);
   const [assistantOpen, setAssistantOpen] = useState(true);
@@ -603,7 +611,7 @@ export default function Home() {
       if (authError || !authData.user) {
         if (!cancelled) {
           setDataLoading(false);
-          showToast("登入狀態失效，請重新登入");
+          showToast(tn("toast.sessionExpired"));
           if (pendingInvite) window.location.assign("/login");
         }
         return;
@@ -627,7 +635,7 @@ export default function Home() {
       const savedName = authData.user.user_metadata?.full_name;
       const displayName = typeof savedName === "string" && savedName.trim()
         ? savedName.trim()
-        : authData.user.email?.split("@")[0] ?? "使用者";
+        : authData.user.email?.split("@")[0] ?? "";
       setProfileName(displayName);
       const defaults = [
         { owner_id: userId, name: "學習", color: "#82a99a", is_default: true },
@@ -649,7 +657,7 @@ export default function Home() {
       }
       if (cancelled) return;
       if (categoryError) {
-        showToast(`讀取類別失敗：${categoryError.message}`);
+        showToast(tn("toast.loadCategoriesFail", { msg: categoryError.message }));
       } else {
         const loadedCategories = (categoryRows ?? []).map((row) => {
           const defaultCategory = row.is_default
@@ -670,7 +678,7 @@ export default function Home() {
         const { data: eventRows, error: eventError } = await supabase
           .from("events").select("id, title, category_id, start_at, end_at").eq("owner_id", userId).order("start_at");
         if (eventError) {
-          showToast(`讀取行程失敗：${eventError.message}`);
+          showToast(tn("toast.loadEventsFail", { msg: eventError.message }));
         } else if (!cancelled) {
           setUserItems((eventRows ?? []).map((row) => {
             const startDate = new Date(row.start_at);
@@ -690,7 +698,7 @@ export default function Home() {
       if (pendingInvite) {
         const { data, error } = await supabase.rpc("join_group_by_invite", { invite_code: pendingInvite });
         if (error) {
-          showToast(`加入小組失敗：${error.message}`);
+          showToast(tn("toast.joinFail", { msg: error.message }));
           if (error.message.includes("邀請連結無效")) clearPendingInvite();
         } else {
           joinedGroupId = data as string;
@@ -701,7 +709,7 @@ export default function Home() {
       const { data: groupEventRows, error: groupEventError } = await supabase
         .from("app_group_events").select("id, group_id, title, start_at, end_at").order("start_at");
       if (!cancelled) {
-        if (groupEventError) showToast(`讀取小組行程失敗：${groupEventError.message}`);
+        if (groupEventError) showToast(tn("toast.loadGroupEventsFail", { msg: groupEventError.message }));
         else {
           const groupItems: ScheduleItem[] = (groupEventRows ?? []).map((row) => {
             const startDate = new Date(row.start_at);
@@ -719,7 +727,7 @@ export default function Home() {
           });
           setUserItems((current) => [...current.filter((item) => !item.group), ...groupItems]);
         }
-        if (groupError) showToast(`讀取小組失敗：${groupError.message}`);
+        if (groupError) showToast(tn("toast.loadGroupsFail", { msg: groupError.message }));
         else {
           const loaded = new Map<string, GroupInfo>();
           for (const row of (groupRows ?? []) as { group_id: string; group_name: string; member_id: string; member_name: string }[]) {
@@ -732,7 +740,7 @@ export default function Home() {
           setActiveGroupId(joinedGroupId ?? list[0]?.id ?? "");
           if (joinedGroupId) {
             setMode("group");
-            showToast("已成功加入小組");
+            showToast(tn("toast.joined"));
           }
         }
         setDataLoading(false);
@@ -756,7 +764,7 @@ export default function Home() {
       ]);
       if (cancelled) return;
       const failure = busy.error ?? colors.error ?? sharing.error;
-      if (failure) { showToast(`讀取成員忙碌時段失敗：${failure.message}`); return; }
+      if (failure) { showToast(tn("toast.loadBusyFail", { msg: failure.message })); return; }
       const rows = (busy.data ?? []) as { busy_id: string; member_id: string; busy_start: string; busy_end: string }[];
       setOtherBusy(rows.filter((row) => row.member_id !== currentUserId).map((row) => {
         const startDate = new Date(row.busy_start);
@@ -817,7 +825,7 @@ export default function Home() {
     [anchorDate],
   );
   const activeGroup = groups.find((group) => group.id === activeGroupId);
-  const activeGroupName = activeGroup?.name ?? "小組模式";
+  const activeGroupName = activeGroup?.name ?? t("group.fallback");
   const memberColors: Record<string, string> = Object.fromEntries(
     [...(activeGroup?.members ?? [])].sort((left, right) => left.id.localeCompare(right.id))
       .map((member, index) => [member.id, chosenColors[member.id] ?? memberPalette[index % memberPalette.length]]),
@@ -826,7 +834,7 @@ export default function Home() {
     Object.entries(memberColors).map(([id, stored]) => [id, memberNeon(stored, house)]),
   );
   function memberName(id?: string) {
-    return activeGroup?.members.find((member) => member.id === id)?.name ?? "成員";
+    return activeGroup?.members.find((member) => member.id === id)?.name ?? t("members.fallback");
   }
   function getGroupBusyRanges(date: string, group = activeGroup): TimeRange[][] {
     if (!group) return [];
@@ -915,12 +923,12 @@ export default function Home() {
   }
 
   async function deleteEvent() {
-    if (!editingEventId || !window.confirm("確定要刪除這個行程嗎？")) return;
+    if (!editingEventId || !window.confirm(t("confirm.deleteEvent"))) return;
     const { data, error } = await supabase.from("events").delete().eq("id", editingEventId).select("id");
-    if (error || !data?.length) { showToast(`刪除失敗：${error?.message ?? "沒有刪除權限"}`); return; }
+    if (error || !data?.length) { showToast(t("toast.deleteFail", { msg: error?.message ?? t("common.noDeletePerm") })); return; }
     setUserItems((current) => current.filter((item) => item.id !== editingEventId));
     setModal(null);
-    showToast("行程已刪除");
+    showToast(t("toast.eventDeleted"));
   }
 
   function openCategoryModal(category?: Category) {
@@ -934,19 +942,19 @@ export default function Home() {
     const target = categories.find((item) => item.id === editingCategoryId);
     if (!target) return;
     const fallback = categories.find((item) => item.id !== target.id && item.name !== target.name);
-    if (!fallback) { showToast("至少要保留一個類別"); return; }
-    if (!window.confirm(`刪除「${target.name}」？原本的行程會移到「${fallback.name}」。`)) return;
+    if (!fallback) { showToast(t("toast.keepOneCategory")); return; }
+    if (!window.confirm(t("confirm.deleteCategory", { name: catLabel(target.name), fallback: catLabel(fallback.name) }))) return;
     const moved = await supabase.from("events").update({ category_id: fallback.id }).eq("category_id", target.id);
-    if (moved.error) { showToast(`刪除失敗：${moved.error.message}`); return; }
+    if (moved.error) { showToast(t("toast.deleteFail", { msg: moved.error.message })); return; }
     const { data, error } = await supabase.from("categories").delete().eq("id", target.id).select("id");
-    if (error || !data?.length) { showToast(`刪除失敗：${error?.message ?? "沒有刪除權限"}`); return; }
+    if (error || !data?.length) { showToast(t("toast.deleteFail", { msg: error?.message ?? t("common.noDeletePerm") })); return; }
     setUserItems((current) => current.map((item) => !item.group && item.category === target.name ? { ...item, category: fallback.name } : item));
     setCategories((current) => current.filter((item) => item.id !== target.id));
     setVisibleCategories((current) => [...current.filter((name) => name !== target.name && name !== fallback.name), fallback.name]);
     setEventCategory(fallback.name);
     setProposal(null);
     setModal(null);
-    showToast("類別已刪除");
+    showToast(t("toast.categoryDeleted"));
   }
 
   async function saveEvent(event: FormEvent<HTMLFormElement>) {
@@ -959,21 +967,21 @@ export default function Home() {
     const endClock = eventEnd === "00:00" ? "24:00" : eventEnd;
     const editing = userItems.find((item) => item.id === editingEventId);
     if (!title) {
-      showToast("請輸入標題");
+      showToast(t("toast.needTitle"));
       return;
     }
     if (!isValidTimeRange({ start, end })) {
-      showToast("結束時間必須晚於開始時間");
+      showToast(t("toast.endAfterStart"));
       return;
     }
     if (start < DAY_START) {
-      showToast("開始時間最早是早上 06:00");
+      showToast(t("toast.earliestStart"));
       return;
     }
     const selectedDate = eventDay || getDateKey(anchorDate);
     const timeChanged = !editing || editing.date !== selectedDate || editing.start !== start;
     if (timeChanged && isPastSchedule(selectedDate, start)) {
-      showToast("不能安排已經過去的日期或時間");
+      showToast(t("toast.noPast"));
       return;
     }
     const conflictingItems = calendarItems
@@ -984,20 +992,20 @@ export default function Home() {
       .map(({ start: itemStart, end: itemEnd }) => ({ start: itemStart, end: itemEnd }));
     const conflict = hasTimeConflict({ start, end }, conflictingItems);
     if (conflict) {
-      showToast("這個時段已有行程，請調整時間");
+      showToast(t("toast.slotTaken"));
       return;
     }
     const { data: authData } = await supabase.auth.getUser();
-    if (!authData.user) { showToast("請先登入再新增行程"); return; }
+    if (!authData.user) { showToast(t("toast.loginToAddEvent")); return; }
     if (mode === "group" && !editing) {
-      if (!activeGroup) { showToast("請先選擇小組"); return; }
+      if (!activeGroup) { showToast(t("toast.pickGroup")); return; }
       const { data: savedGroupEvent, error: groupSaveError } = await supabase.from("app_group_events").insert({
         group_id: activeGroup.id,
         title,
         start_at: new Date(`${selectedDate}T${eventStart}:00`).toISOString(),
         end_at: new Date(`${selectedDate}T${endClock}:00`).toISOString(),
       }).select("id").single();
-      if (groupSaveError || !savedGroupEvent) { showToast(`儲存失敗：${groupSaveError?.message ?? "資料庫沒有回傳資料"}`); return; }
+      if (groupSaveError || !savedGroupEvent) { showToast(t("toast.saveFail", { msg: groupSaveError?.message ?? t("common.noData") })); return; }
       setUserItems((current) => [...current, {
         id: savedGroupEvent.id, title, category: "小組行程", date: selectedDate, start, end,
         group: true, groupId: activeGroup.id,
@@ -1005,13 +1013,13 @@ export default function Home() {
       setCalendarAnchorKey(selectedDate);
       setEventTitle("");
       setModal(null);
-      showToast("小組行程已儲存");
+      showToast(t("toast.groupEventSaved"));
       return;
     }
     const selectedCategory = categories.find((item) => item.name === eventCategory);
-    if (!selectedCategory) { showToast("找不到行程類別，請重新選擇"); return; }
+    if (!selectedCategory) { showToast(t("toast.categoryNotFound")); return; }
     if (editing) {
-      if (lockedIds.includes(editing.id) && !window.confirm("這個讀書時段已鎖定，確定要修改嗎？")) {
+      if (lockedIds.includes(editing.id) && !window.confirm(t("confirm.lockedEdit"))) {
         return;
       }
       const { data, error: updateError } = await supabase.from("events").update({
@@ -1020,12 +1028,12 @@ export default function Home() {
         start_at: new Date(`${selectedDate}T${eventStart}:00`).toISOString(),
         end_at: new Date(`${selectedDate}T${endClock}:00`).toISOString(),
       }).eq("id", editing.id).select("id");
-      if (updateError || !data?.length) { showToast(`修改失敗：${updateError?.message ?? "沒有修改權限"}`); return; }
+      if (updateError || !data?.length) { showToast(t("toast.editFail", { msg: updateError?.message ?? t("common.noEditPerm") })); return; }
       setUserItems((current) => current.map((item) => item.id === editing.id
         ? { ...item, title, category: eventCategory, date: selectedDate, start, end } : item));
       setCalendarAnchorKey(selectedDate);
       setModal(null);
-      showToast("行程已修改");
+      showToast(t("toast.eventEdited"));
       return;
     }
     const { data: savedEvent, error } = await supabase.from("events").insert({
@@ -1036,48 +1044,48 @@ export default function Home() {
       end_at: new Date(`${selectedDate}T${endClock}:00`).toISOString(),
       is_group_public: false,
     }).select("id").single();
-    if (error || !savedEvent) { showToast(`儲存失敗：${error?.message ?? "資料庫沒有回傳資料"}`); return; }
+    if (error || !savedEvent) { showToast(t("toast.saveFail", { msg: error?.message ?? t("common.noData") })); return; }
     setUserItems((current) => [...current, {
       id: savedEvent.id, title, category: eventCategory, date: selectedDate, start, end,
     }]);
     setCalendarAnchorKey(selectedDate);
     setEventTitle("");
     setModal(null);
-    showToast("行程已成功儲存到資料庫");
+    showToast(t("toast.eventSaved"));
   }
 
   async function saveCategory(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const name = categoryName.trim();
     if (!name) {
-      showToast("請輸入類別名稱");
+      showToast(t("toast.needCategoryName"));
       return;
     }
     if (categories.some((category) => category.name === name && category.id !== editingCategoryId)) {
-      showToast("類別名稱已存在");
+      showToast(t("toast.categoryExists"));
       return;
     }
     const { data: authData } = await supabase.auth.getUser();
-    if (!authData.user) { showToast("請先登入再新增類別"); return; }
+    if (!authData.user) { showToast(t("toast.loginToAddCategory")); return; }
     const previous = categories.find((item) => item.id === editingCategoryId);
     if (previous) {
       const { data, error: updateError } = await supabase.from("categories")
         .update({ name, color: categoryColor }).eq("id", previous.id).select("id");
-      if (updateError || !data?.length) { showToast(`修改失敗：${updateError?.message ?? "沒有修改權限"}`); return; }
+      if (updateError || !data?.length) { showToast(t("toast.editFail", { msg: updateError?.message ?? t("common.noEditPerm") })); return; }
       setCategories((current) => current.map((item) => item.id === previous.id ? { ...item, name, color: categoryColor, softColor: `${categoryColor}1c` } : item));
       setUserItems((current) => current.map((item) => !item.group && item.category === previous.name ? { ...item, category: name } : item));
       setVisibleCategories((current) => current.map((item) => item === previous.name ? name : item));
       if (eventCategory === previous.name) setEventCategory(name);
       setProposal(null);
       setModal(null);
-      showToast("類別已修改");
+      showToast(t("toast.categoryEdited"));
       return;
     }
     const { data: savedCategory, error } = await supabase.from("categories").insert({
       owner_id: authData.user.id, name, color: categoryColor, is_default: false,
     }).select("id, name, color").single();
     if (error || !savedCategory) {
-      showToast(error?.code === "23505" ? "類別名稱已存在" : `新增類別失敗：${error?.message ?? "未知錯誤"}`);
+      showToast(error?.code === "23505" ? t("toast.categoryExists") : t("toast.addCategoryFail", { msg: error?.message ?? t("common.unknownError") }));
       return;
     }
     const newCategory = { id: savedCategory.id, name: savedCategory.name, color: savedCategory.color, softColor: `${savedCategory.color}1c` };
@@ -1086,7 +1094,7 @@ export default function Home() {
     setEventCategory(name);
     setCategoryName("");
     setModal(null);
-    showToast("新類別已儲存到資料庫");
+    showToast(t("toast.categorySaved"));
   }
 
   async function createGroup(event: FormEvent<HTMLFormElement>) {
@@ -1097,16 +1105,16 @@ export default function Home() {
       return;
     }
     const { data: authData } = await supabase.auth.getUser();
-    if (!authData.user) { showToast("請先登入再建立小組"); return; }
+    if (!authData.user) { showToast(t("toast.loginToCreateGroup")); return; }
     const { data: savedGroup, error } = await supabase.from("groups").insert({
       name: validation.name, owner_id: authData.user.id,
     }).select("id, name").single();
-    if (error || !savedGroup) { showToast(`建立小組失敗：${error?.message ?? "未知錯誤"}`); return; }
+    if (error || !savedGroup) { showToast(t("toast.createGroupFail", { msg: error?.message ?? t("common.unknownError") })); return; }
     const { error: memberError } = await supabase.from("group_members").insert({
       group_id: savedGroup.id, user_id: authData.user.id, role: "owner",
     });
     if (memberError) {
-      showToast(`小組已建立，但加入成員失敗：${memberError.message}`);
+      showToast(t("toast.memberAddFail", { msg: memberError.message }));
       return;
     }
     const group: GroupInfo = {
@@ -1115,7 +1123,7 @@ export default function Home() {
         id: authData.user.id,
         name: typeof authData.user.user_metadata?.full_name === "string" && authData.user.user_metadata.full_name.trim()
           ? authData.user.user_metadata.full_name.trim()
-          : authData.user.email?.split("@")[0] ?? "我",
+          : authData.user.email?.split("@")[0] ?? t("common.me"),
       }],
     };
     setGroups((current) => [...current, group]);
@@ -1123,7 +1131,7 @@ export default function Home() {
     setGroupName("");
     setModal(null);
     setMode("group");
-    showToast("小組已儲存到資料庫");
+    showToast(t("toast.groupSaved"));
   }
 
   function applyButlerOutput(
@@ -1169,12 +1177,15 @@ export default function Home() {
         isGroupQuery: av.isGroupQuery,
         periodLabel: av.periodLabel,
       });
-      const slotLines = av.slots.slice(0, 8).map((slot) => (
-        `• ${dateLabel(parseDateKey(slot.date))}（${weekdayLabel(parseDateKey(slot.date))}） ${formatTime(slot.start)} – ${formatTime(slot.end)}`
-      ));
+      const slotText = av.slots.slice(0, 8).map((slot) => (
+        `${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
+      )).join(t("list.sep"));
+      const moreText = av.slots.length > 8 ? t("ai.slotsMore", { n: av.slots.length - 8 }) : "";
       const replyText = av.slots.length === 0
-        ? `${av.periodLabel}找不到至少 ${av.durationHours} 小時的${av.isGroupQuery ? "小組共同" : ""}空檔。`
-        : `${av.isGroupQuery ? `「${activeGroup?.name ?? ""}」你與已開啟分享的成員` : "你"}${av.periodLabel}至少 ${av.durationHours} 小時的空檔：\n${slotLines.join("\n")}${av.slots.length > 8 ? `\n（另有 ${av.slots.length - 8} 個時段）` : ""}`;
+        ? t(av.isGroupQuery ? "ai.noSlotsGroup" : "ai.noSlots", { period: av.periodLabel, h: av.durationHours })
+        : t(av.isGroupQuery ? "ai.slotsGroup" : "ai.slotsPersonal", {
+          group: activeGroup?.name ?? "", period: av.periodLabel, h: av.durationHours, slots: slotText, more: moreText,
+        });
       setMessages((current) =>
         appendUserMessage ? [...current, userText, replyText] : [...current, replyText],
       );
@@ -1239,13 +1250,13 @@ export default function Home() {
   async function submitQuickStudyForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const subject = studySubject.trim();
-    if (!subject) { showToast("請填寫考試科目名稱"); return; }
-    if (!studyExamDate) { showToast("請選擇考試日期"); return; }
+    if (!subject) { showToast(t("x.needSubject")); return; }
+    if (!studyExamDate) { showToast(t("x.needExamDate")); return; }
     const rawChapters = studyChapters.trim();
     const isCount = /^\d+$/.test(rawChapters);
     const topics = isCount ? [] : rawChapters.split(/[、,，\n]+/).map((s) => s.trim()).filter(Boolean);
     const chapterCount = isCount ? Number(rawChapters) : undefined;
-    if (!chapterCount && topics.length === 0) { showToast("請填寫章節數或主題"); return; }
+    if (!chapterCount && topics.length === 0) { showToast(t("x.needChapters")); return; }
 
     const isGroupMode = mode === "group";
     const mcpServer = createRiriMcpServer();
@@ -1276,15 +1287,15 @@ export default function Home() {
     });
     setMcpRecords((current) => [record, ...current].slice(0, 12));
 
-    const summaryText = `安排「${subject}」讀書計畫（${studyExamDate} 考，${isCount ? `共 ${chapterCount} 章` : topics.join("、")}，${PLAN_MODE_LABELS[planMode]}）`;
+    const summaryText = t("x.studySummary", { subject, date: studyExamDate, detail: isCount ? t("x.chaptersCount", { n: chapterCount ?? 0 }) : topics.join(t("list.sep")), mode: PLAN_MODE_LABELS[planMode] });
     if (result.isError) {
-      setMessages((current) => [...current, summaryText, result.content[0]?.text ?? "無法產生讀書計畫"]);
+      setMessages((current) => [...current, summaryText, result.content[0]?.text ?? t("x.studyFail")]);
       return;
     }
 
     const sessions = (result.structuredContent?.sessions as StudySession[] | undefined) ?? [];
     setQuickForm(null);
-    setMessages((current) => [...current, summaryText, `${result.content[0]?.text ?? ""} 請確認下方排程提案，確認後才會寫入行事曆並鎖定。`]);
+    setMessages((current) => [...current, summaryText, `${result.content[0]?.text ?? ""} ${t("x.studyConfirmHint")}`]);
     setProposal(toProposals(sessions.map((s) => ({
       title: s.title,
       category: s.category,
@@ -1298,7 +1309,7 @@ export default function Home() {
   async function submitQuickScheduleForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const filled = quickRows.filter((row) => row.title.trim());
-    if (filled.length === 0) { showToast("請至少填寫一項要安排的事情"); return; }
+    if (filled.length === 0) { showToast(t("x.needOneItem")); return; }
 
     const promptSegments = filled.map((row) => {
       const d = parseDateKey(row.date || todayKey);
@@ -1320,7 +1331,7 @@ export default function Home() {
 
     const isGroupMode = mode === "group";
     if (isGroupMode && !activeGroup) {
-      setMessages((current) => [...current, text, "請先選擇或建立小組，我才能協調成員的共同空檔。"]);
+      setMessages((current) => [...current, text, t("ai.groupFirst")]);
       return;
     }
 
@@ -1370,7 +1381,7 @@ export default function Home() {
 
       applyButlerOutput(text, response, true);
     } catch {
-      showToast("執行 MCP 工具時發生錯誤");
+      showToast(t("x.mcpError"));
     }
   }
 
@@ -1413,7 +1424,7 @@ export default function Home() {
     if (!proposal || !lastRequest) return;
     const rejected = [...lastRequest.rejected, ...proposal.map(({ date, start, end }) => ({ date, start, end }))];
     const result = buildPlan(lastRequest.text, rejected);
-    if (!result.success) { showToast("這個條件下沒有其他時段了，可以直接修改提案的日期或時間"); return; }
+    if (!result.success) { showToast(t("toast.noOtherSlots")); return; }
     setLastRequest({ ...lastRequest, rejected });
     setProposal(toProposals(result.proposals));
   }
@@ -1438,17 +1449,17 @@ export default function Home() {
     }
 
     if (proposal.some((item) => !item.date || !isValidTimeRange(item) || item.start < DAY_START || item.end > 24)) {
-      showToast("請確認日期與時間（06:00–24:00）");
+      showToast(t("toast.checkTime"));
       return;
     }
     const hasConflict = proposal.some((item, index) => hasProposalConflict(item)
       || proposal.slice(index + 1).some((other) => other.date === item.date && hasTimeConflict(item, [other])));
     if (hasConflict) {
-      showToast("這個時段有衝突或已經過去，請修改時間或換一個時段");
+      showToast(t("toast.conflict"));
       return;
     }
     const { data: authData } = await supabase.auth.getUser();
-    if (!authData.user) { showToast("請先登入才能儲存 AI 排程"); return; }
+    if (!authData.user) { showToast(t("toast.loginToSaveAi")); return; }
     if (proposal.some((item) => item.group)) {
       const groupRows = proposal.map((item) => ({
         group_id: item.groupId,
@@ -1458,14 +1469,14 @@ export default function Home() {
       }));
       const { data: savedGroupRows, error: groupSaveError } = await supabase.from("app_group_events").insert(groupRows).select("id");
       if (groupSaveError || !savedGroupRows || savedGroupRows.length !== proposal.length) {
-        showToast(`小組排程儲存失敗：${groupSaveError?.message ?? "資料筆數不符"}`);
+        showToast(t("toast.groupPlanFail", { msg: groupSaveError?.message ?? t("common.countMismatch") }));
         return;
       }
       confirmedProposalSignatures.current.add(signature);
       setUserItems((current) => [...current, ...proposal.map((item, index) => ({ ...item, id: savedGroupRows[index].id }))]);
       setCalendarAnchorKey(proposal[0].date);
       setProposal(null);
-      showToast("小組排程已儲存");
+      showToast(t("toast.groupPlanSaved"));
       return;
     }
     const rows = proposal.map((item) => {
@@ -1481,7 +1492,7 @@ export default function Home() {
     });
     const { data: savedRows, error } = await supabase.from("events").insert(rows).select("id");
     if (error || !savedRows || savedRows.length !== proposal.length) {
-      showToast(`AI 排程儲存失敗：${error?.message ?? "資料筆數不符"}`);
+      showToast(t("toast.aiPlanFail", { msg: error?.message ?? t("common.countMismatch") }));
       return;
     }
     confirmedProposalSignatures.current.add(signature);
@@ -1504,7 +1515,7 @@ export default function Home() {
     }))]);
     setCalendarAnchorKey(proposal[0].date);
     setProposal(null);
-    showToast(newlyLockedIds.length > 0 ? "讀書計畫已儲存並鎖定時段" : "AI 排程已成功儲存到資料庫");
+    showToast(newlyLockedIds.length > 0 ? t("toast.studySaved") : t("toast.aiPlanSaved"));
   }
 
   function joinByLink(event: FormEvent<HTMLFormElement>) {
@@ -1512,7 +1523,7 @@ export default function Home() {
     const text = joinLink.trim();
     // 可貼完整的邀請連結，或只貼邀請碼
     const code = text.match(/invite=([A-Za-z0-9-]+)/)?.[1] ?? text.match(/^[a-f0-9]{32}$/i)?.[0];
-    if (!code) { showToast("請貼上完整的邀請連結"); return; }
+    if (!code) { showToast(t("toast.pasteInvite")); return; }
     setJoinLink("");
     setModal(null);
     // 網址的 # 改變後頁面會重新載入，並自動加入小組
@@ -1534,17 +1545,17 @@ export default function Home() {
       const left = current?.filter((entry) => entry.id !== item.id) ?? [];
       return left.length ? left : null;
     });
-    showToast("已從你的個人行事曆隱藏，小組裡仍然保留");
+    showToast(t("toast.hiddenForMe"));
   }
 
   async function removeItem(item: ScheduleItem) {
     const when = `${dateLabel(parseDateKey(item.date))} ${formatTime(item.start)}`;
-    const lockWarning = lockedIds.includes(item.id) ? "\n這是已鎖定的讀書時段，刪除前請再次確認。" : "";
-    const warning = item.group ? "\n這是小組行程，刪除後所有成員都看不到。" : lockWarning;
-    if (!window.confirm(`確定要刪除「${item.title}」（${when}）嗎？${warning}`)) return;
+    const lockWarning = lockedIds.includes(item.id) ? t("confirm.lockedWarn") : "";
+    const warning = item.group ? t("confirm.groupWarn") : lockWarning;
+    if (!window.confirm(t("confirm.deleteItem", { title: item.title, when, warning }))) return;
     const { data, error } = await supabase.from(item.group ? "app_group_events" : "events").delete().eq("id", item.id).select("id");
     if (error || !data?.length) {
-      showToast(`刪除失敗：${error?.message ?? (item.group ? "只有建立行程的人或小組建立者可以刪除" : "沒有刪除權限")}`);
+      showToast(t("toast.deleteFail", { msg: error?.message ?? (item.group ? t("common.onlyCreatorDelete") : t("common.noDeletePerm")) }));
       return;
     }
     if (lockedIds.includes(item.id)) {
@@ -1561,7 +1572,7 @@ export default function Home() {
       const left = current?.filter((entry) => entry.id !== item.id) ?? [];
       return left.length ? left : null;
     });
-    showToast(`已刪除「${item.title}」`);
+    showToast(t("toast.itemDeleted", { title: item.title }));
   }
 
   async function removeAllCandidates() {
@@ -1570,10 +1581,10 @@ export default function Home() {
     const hasGroup = deleteCandidates.some((item) => item.group);
     const hasLocked = deleteCandidates.some((item) => lockedIds.includes(item.id));
     const notes = [
-      hasGroup ? "包含小組行程，刪除後所有成員都看不到。" : "",
-      hasLocked ? "包含已鎖定的讀書時段。" : "",
+      hasGroup ? t("x.bulkGroupNote") : "",
+      hasLocked ? t("x.bulkLockedNote") : "",
     ].filter(Boolean).join("\n");
-    if (!window.confirm(`確定要一鍵刪除這 ${count} 筆行程嗎？${notes ? `\n${notes}` : ""}`)) return;
+    if (!window.confirm(t("x.bulkConfirm", { n: count, notes: notes ? `\n${notes}` : "" }))) return;
 
     const personalIds = deleteCandidates.filter((item) => !item.group).map((item) => item.id);
     const groupIds = deleteCandidates.filter((item) => item.group).map((item) => item.id);
@@ -1582,7 +1593,7 @@ export default function Home() {
     if (personalIds.length > 0) {
       const { data, error } = await supabase.from("events").delete().in("id", personalIds).select("id");
       if (error) {
-        showToast(`批次刪除失敗：${error.message}`);
+        showToast(t("x.bulkFail", { msg: error.message }));
         return;
       }
       for (const row of data ?? []) deletedIds.add(row.id);
@@ -1591,14 +1602,14 @@ export default function Home() {
     if (groupIds.length > 0) {
       const { data, error } = await supabase.from("app_group_events").delete().in("id", groupIds).select("id");
       if (error) {
-        showToast(`小組行程批次刪除失敗：${error.message}`);
+        showToast(t("x.bulkGroupFail", { msg: error.message }));
         return;
       }
       for (const row of data ?? []) deletedIds.add(row.id);
     }
 
     if (deletedIds.size === 0) {
-      showToast("沒有刪除任何行程（可能沒有刪除權限）");
+      showToast(t("x.bulkNone"));
       return;
     }
 
@@ -1615,11 +1626,11 @@ export default function Home() {
     setUserItems((current) => current.filter((entry) => !deletedIds.has(entry.id)));
     const remainingCandidates = deleteCandidates.filter((entry) => !deletedIds.has(entry.id));
     setDeleteCandidates(remainingCandidates.length > 0 ? remainingCandidates : null);
-    showToast(`已一鍵刪除 ${deletedIds.size} 筆行程`);
+    showToast(t("x.bulkDone", { n: deletedIds.size }));
   }
 
   function clearChat() {
-    if (!window.confirm("確定要清除聊天紀錄嗎？行事曆上的行程不會被刪除。")) return;
+    if (!window.confirm(t("confirm.clearChat"))) return;
     try {
       window.localStorage.removeItem(chatStorageKey(currentUserId));
     } catch {
@@ -1638,7 +1649,7 @@ export default function Home() {
     setPersonaStore(next);
     const chosen = next.personas.find((p) => p.id === personaId);
     if (chosen) {
-      showToast(`已切換人設為「${chosen.name}」`);
+      showToast(t("x.personaSwitched", { name: chosen.name }));
     }
   }
 
@@ -1665,19 +1676,19 @@ export default function Home() {
     setPersonaStore(persisted);
     setEditingPersonaId(saved.id);
     setModal(null);
-    showToast(`已儲存並切換為「${saved.name}」`);
+    showToast(t("x.personaSaved", { name: saved.name }));
   }
 
   function removePersona(personaId: string) {
     const target = personaStore.personas.find((p) => p.id === personaId);
     if (!target || target.isDefault) return;
-    if (!window.confirm(`確定要刪除人設「${target.name}」嗎？\n與這個人設的所有聊天紀錄都會完整保留。`)) return;
+    if (!window.confirm(t("x.confirmDelPersona", { name: target.name }))) return;
     const nextStore = savePersonaStore(currentUserId, deleteSavedPersona(personaStore, personaId));
     setPersonaStore(nextStore);
     if (editingPersonaId === personaId) {
       startNewPersonaDraft();
     }
-    showToast(`已刪除人設「${target.name}」，聊天紀錄已保留`);
+    showToast(t("x.personaDeleted", { name: target.name }));
   }
 
   async function renameActiveGroup(event: FormEvent<HTMLFormElement>) {
@@ -1694,21 +1705,21 @@ export default function Home() {
       .eq("id", activeGroup.id)
       .select("id, name");
     if (error || !data?.length) {
-      showToast(`修改組名失敗：${error?.message ?? "只有小組建立者可以修改組名"}`);
+      showToast(t("x.renameFail", { msg: error?.message ?? t("x.renameOwnerOnly") }));
       return;
     }
     setGroups((current) => current.map((g) => (g.id === activeGroup.id ? { ...g, name: validation.name } : g)));
     setModal(null);
-    showToast(`小組名稱已更新為「${validation.name}」`);
+    showToast(t("x.groupRenamed", { name: validation.name }));
   }
 
   async function chooseMyColor(color: string) {
     if (!activeGroup) return;
     const { error } = await supabase.from("app_member_colors")
       .upsert({ group_id: activeGroup.id, user_id: currentUserId, color }, { onConflict: "group_id,user_id" });
-    if (error) { showToast(`儲存顏色失敗：${error.message}`); return; }
+    if (error) { showToast(t("toast.colorFail", { msg: error.message })); return; }
     setChosenColors((current) => ({ ...current, [currentUserId]: color }));
-    showToast("你的顏色已更新");
+    showToast(t("toast.colorUpdated"));
   }
 
   async function toggleBusySharing() {
@@ -1721,24 +1732,24 @@ export default function Home() {
     });
 
     if (error) {
-      showToast(`更新忙碌時間分享失敗：${error.message}`);
+      showToast(t("toast.sharingFail", { msg: error.message }));
       return;
     }
 
     setShareBusy(Boolean(data));
-    showToast(nextValue ? "已開啟這個小組的忙碌時間分享" : "已關閉這個小組的忙碌時間分享");
+    showToast(nextValue ? t("toast.sharingOn") : t("toast.sharingOff"));
   }
 
   async function copyInvite() {
     if (!activeGroup) return;
     const { data: code, error } = await supabase.rpc("get_group_invite", { target_group: activeGroup.id });
-    if (error || !code) { showToast(`產生邀請連結失敗：${error?.message ?? "未知錯誤"}`); return; }
+    if (error || !code) { showToast(t("toast.inviteFail", { msg: error?.message ?? t("common.unknownError") })); return; }
     const link = buildInviteLink(window.location.origin, code as string);
     try {
       await navigator.clipboard.writeText(link);
-      showToast("邀請連結已複製，傳給朋友就能加入");
+      showToast(t("toast.inviteCopied"));
     } catch {
-      window.prompt("請手動複製邀請連結", link);
+      window.prompt(t("prompt.copyInvite"), link);
     }
   }
 
@@ -1746,28 +1757,28 @@ export default function Home() {
     <main className="app-shell">
       <MagicLayer />
       <aside className="sidebar">
-        <a className="brand" href="#" aria-label="日日首頁">
+        <a className="brand" href="#" aria-label={t("brand.home")}>
           <span className="brand-mark"><Icon name="door" size={20} /></span>
           <span className="brand-text">
             <span className="brand-name"><em>Room of</em>Requirement</span>
-            <small className="brand-sub">有求必應室</small>
+            <small className="brand-sub">{t("brand.sub")}</small>
           </span>
         </a>
-        <div className="workspace-label">工作空間</div>
-        <nav className="main-nav" aria-label="主要導覽">
+        <div className="workspace-label">{t("workspace")}</div>
+        <nav className="main-nav" aria-label={t("nav.main")}>
           <button className={`nav-item ${mode === "personal" ? "selected" : ""}`} onClick={() => setMode("personal")}>
-            <Icon name="calendar" /><span>個人行事曆</span>
+            <Icon name="calendar" /><span>{t("nav.personal")}</span>
           </button>
           <button className={`nav-item ${mode === "group" ? "selected" : ""}`} onClick={() => setMode("group")}>
-            <Icon name="users" /><span>小組模式</span><span className="nav-count">{groups.length}</span>
+            <Icon name="users" /><span>{t("nav.group")}</span><span className="nav-count">{groups.length}</span>
           </button>
         </nav>
 
         {mode === "personal" ? (
           <section className="side-section">
             <div className="section-heading">
-              <span>我的類別</span>
-              <button className="icon-button subtle" onClick={() => openCategoryModal()} aria-label="新增類別"><Icon name="plus" size={16} /></button>
+              <span>{t("side.myCategories")}</span>
+              <button className="icon-button subtle" onClick={() => openCategoryModal()} aria-label={t("side.addCategory")}><Icon name="plus" size={16} /></button>
             </div>
             <div className="category-list">
               {categories.map((category) => (
@@ -1775,28 +1786,28 @@ export default function Home() {
                   <label className="category-option" style={{ flex: 1 }}>
                     <input type="checkbox" checked={visibleCategories.includes(category.name)} onChange={() => toggleCategory(category.name)} />
                     <span className="category-dot" style={{ backgroundColor: neonColors[neonSlotForCategory(category, category.name) - 1] }} />
-                    <span>{category.name}</span>
+                    <span>{catLabel(category.name)}</span>
                     <span className="category-total">{calendarItems.filter((item) => item.category === category.name).length}</span>
                   </label>
-                  <button type="button" className="icon-button subtle" onClick={() => openCategoryModal(category)} aria-label={`編輯類別 ${category.name}`} title="改名、換色或刪除"><Icon name="dots" size={15} /></button>
+                  <button type="button" className="icon-button subtle" onClick={() => openCategoryModal(category)} aria-label={t("side.editCategory", { name: catLabel(category.name) })} title={t("side.editCategoryHint")}><Icon name="dots" size={15} /></button>
                 </div>
               ))}
             </div>
-            <button className="add-category" onClick={() => openCategoryModal()}><Icon name="plus" size={15} />新增類別</button>
+            <button className="add-category" onClick={() => openCategoryModal()}><Icon name="plus" size={15} />{t("side.addCategory")}</button>
           </section>
         ) : (
           <section className="side-section">
-            <div className="section-heading"><span>我的小組</span><button className="icon-button subtle" onClick={() => setModal("group")} aria-label="建立小組"><Icon name="plus" size={16} /></button></div>
+            <div className="section-heading"><span>{t("side.myGroups")}</span><button className="icon-button subtle" onClick={() => setModal("group")} aria-label={t("side.createGroup")}><Icon name="plus" size={16} /></button></div>
             <div className="group-list">
-              {groups.length === 0 && <p className="group-empty-hint">尚未加入任何小組</p>}
+              {groups.length === 0 && <p className="group-empty-hint">{t("side.noGroups")}</p>}
               {groups.map((group, index) => (
                 <button key={group.id} className={`group-option ${activeGroupId === group.id ? "active" : ""}`} onClick={() => setActiveGroupId(group.id)}>
                   <span className={`group-avatar avatar-${index % 3}`}>{group.name.slice(0, 1)}</span><span>{group.name}</span>
                   {activeGroupId === group.id && <span className="group-current-dot" />}
                 </button>
               ))}
-              <button className="add-category" onClick={() => setModal("group")}><Icon name="plus" size={15} />建立小組</button>
-              <button className="add-category" onClick={() => setModal("join")}><Icon name="users" size={15} />用連結加入小組</button>
+              <button className="add-category" onClick={() => setModal("group")}><Icon name="plus" size={15} />{t("side.createGroup")}</button>
+              <button className="add-category" onClick={() => setModal("join")}><Icon name="users" size={15} />{t("side.joinByLink")}</button>
             </div>
           </section>
         )}
@@ -1804,25 +1815,29 @@ export default function Home() {
         <div className="sidebar-spacer" />
         <div className="sidebar-tip">
           <span className="tip-icon"><Icon name="sparkles" size={17} /></span>
-          <p>讓每一天，都有剛好的安排。</p>
+          <p>{t("side.tip")}</p>
         </div>
         <button className="profile-button">
-          <span className="profile-avatar">{profileName.slice(0, 1)}</span>
-          <span className="profile-copy"><strong>{profileName}</strong><small>個人規劃者</small></span>
+          <span className="profile-avatar">{userName.slice(0, 1)}</span>
+          <span className="profile-copy"><strong>{userName}</strong><small>{t("side.role")}</small></span>
           <Icon name="dots" size={18} />
         </button>
       </aside>
 
       <section className="workspace">
         <header className="topbar">
-          <div className="breadcrumb"><span>工作空間</span><Icon name="chevron" size={14} /><strong>{mode === "group" ? activeGroupName : "個人行事曆"}</strong></div>
+          <div className="breadcrumb"><span>{t("workspace")}</span><Icon name="chevron" size={14} /><strong>{mode === "group" ? activeGroupName : t("nav.personal")}</strong></div>
           <div className="topbar-actions">
             <ThemeToggle />
-            <span className="demo-badge"><span />展示模式</span>
-            <button className="icon-button top-icon" aria-label="搜尋"><Icon name="search" /></button>
-            <button className="icon-button top-icon notification-button" aria-label="通知"><Icon name="bell" /><i /></button>
+            <div className="lang-switch" role="group" aria-label={t("lang.switch")}>
+              <button type="button" lang="zh-Hant" aria-pressed={lang === "zh"} className={lang === "zh" ? "is-selected" : ""} onClick={() => setLang("zh")}>中文</button>
+              <button type="button" lang="en" aria-pressed={lang === "en"} className={lang === "en" ? "is-selected" : ""} onClick={() => setLang("en")}>EN</button>
+            </div>
+            <span className="demo-badge"><span />{t("topbar.demo")}</span>
+            <button className="icon-button top-icon" aria-label={t("topbar.search")}><Icon name="search" /></button>
+            <button className="icon-button top-icon notification-button" aria-label={t("topbar.notifications")}><Icon name="bell" /><i /></button>
             <span className="top-divider" />
-            <button className="profile-avatar top-avatar" aria-label="個人設定">{profileName.slice(0, 1)}</button>
+            <button className="profile-avatar top-avatar" aria-label={t("topbar.profile")}>{userName.slice(0, 1)}</button>
             <LogoutButton />
           </div>
         </header>
@@ -1830,41 +1845,41 @@ export default function Home() {
         <div className="page-content">
           <div className="page-heading">
             <div>
-              <div className="eyebrow">{mode === "group" ? "一起安排，剛剛好的相聚" : "把時間留給重要的事"}</div>
+              <div className="eyebrow">{mode === "group" ? t("eyebrow.group") : t("eyebrow.personal")}</div>
               <div className="page-title-row">
-                <h1>{mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
+                <h1>{mode === "group" ? activeGroupName : t("page.myCalendar")}<span className="heading-period">.</span></h1>
                 {mode === "group" && activeGroup && (
                   <button
                     type="button"
                     className="rename-group-button"
                     onClick={() => { setRenameGroupName(activeGroup.name); setModal("rename-group"); }}
-                    aria-label="修改組名"
-                    title="修改組名"
+                    aria-label={t("x.renameGroup")}
+                    title={t("x.renameGroup")}
                   >
                     <Icon name="pencil" size={16} />
                   </button>
                 )}
               </div>
-              <p>{mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
+              <p>{mode === "group" ? t("desc.group") : t("desc.personal", { name: userName })}</p>
             </div>
             <div className="heading-buttons">
               {mode === "group" && activeGroup && <DeleteGroupButton key={activeGroup.id} groupId={activeGroup.id} groupName={activeGroup.name} />}
-              {mode === "group" && activeGroup && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />複製邀請連結</button>}
-              {(mode === "personal" || (mode === "group" && activeGroup)) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />新增行程</button>}
+              {mode === "group" && activeGroup && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />{t("btn.copyInvite")}</button>}
+              {(mode === "personal" || (mode === "group" && activeGroup)) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />{t("btn.addEvent")}</button>}
             </div>
           </div>
 
           <>
 
           <div className="calendar-toolbar">
-            <div className="view-switch" aria-label="行事曆檢視">
+            <div className="view-switch" aria-label={t("cal.view")}>
               <button
                 aria-pressed={calendarView === "week"}
                 className={calendarView === "week" ? "view-current" : ""}
                 onClick={() => setCalendarView("week")}
                 type="button"
               >
-                週
+                {t("cal.week")}
               </button>
               <button
                 aria-pressed={calendarView === "month"}
@@ -1872,7 +1887,7 @@ export default function Home() {
                 onClick={() => setCalendarView("month")}
                 type="button"
               >
-                月
+                {t("cal.month")}
               </button>
             </div>
             <button
@@ -1880,11 +1895,11 @@ export default function Home() {
               onClick={() => setCalendarAnchorKey(null)}
               type="button"
             >
-              今天
+              {t("cal.today")}
             </button>
             <div className="calendar-navigation">
               <button
-                aria-label={calendarView === "week" ? "上一週" : "上個月"}
+                aria-label={calendarView === "week" ? t("cal.prevWeek") : t("cal.prevMonth")}
                 className="icon-button"
                 onClick={() => setCalendarAnchorKey(getDateKey(shiftCalendarDate(anchorDate, calendarView, -1)))}
                 type="button"
@@ -1894,10 +1909,10 @@ export default function Home() {
               <span aria-live="polite" className="week-range">
                 {calendarView === "week"
                   ? `${dateLabel(dates[0])} — ${dateLabel(dates[6])}`
-                  : `${anchorDate.getFullYear()}年${anchorDate.getMonth() + 1}月`}
+                  : formatMonthYear(anchorDate, lang)}
               </span>
               <button
-                aria-label={calendarView === "week" ? "下一週" : "下個月"}
+                aria-label={calendarView === "week" ? t("cal.nextWeek") : t("cal.nextMonth")}
                 className="icon-button"
                 onClick={() => setCalendarAnchorKey(getDateKey(shiftCalendarDate(anchorDate, calendarView, 1)))}
                 type="button"
@@ -1906,40 +1921,40 @@ export default function Home() {
               </button>
             </div>
             <div className="toolbar-spacer" />
-            {mode === "group" && activeGroup && <button className="button quiet-button" onClick={() => setCommonAvailabilityOpen(true)}><Icon name="filter" size={16} />檢視共同空檔</button>}
-            <button className="icon-button toolbar-filter" aria-label="顯示篩選器" onClick={() => showToast("可使用左側類別篩選行程")}><Icon name="filter" size={17} /></button>
+            {mode === "group" && activeGroup && <button className="button quiet-button" onClick={() => setCommonAvailabilityOpen(true)}><Icon name="filter" size={16} />{t("cal.commonSlots")}</button>}
+            <button className="icon-button toolbar-filter" aria-label={t("cal.showFilter")} onClick={() => showToast(t("cal.filterHint"))}><Icon name="filter" size={17} /></button>
           </div>
 
           {mode === "group" && activeGroup && (
-            <div className="privacy-banner"><span className="privacy-lock">✓</span><span><strong>隱私保護已開啟</strong>　成員的私人行程只會顯示為「忙碌中」</span><button onClick={() => showToast("小組成員的私人行程不會分享標題與類別")}>了解更多</button></div>
+            <div className="privacy-banner"><span className="privacy-lock">✓</span><span><strong>{t("privacy.title")}</strong>&emsp;{t("privacy.body")}</span><button onClick={() => showToast(t("privacy.moreToast"))}>{t("privacy.more")}</button></div>
           )}
 
           {mode === "group" && !activeGroup ? (
             <section className="group-empty-state">
               <span className="group-empty-icon"><Icon name="users" size={24} /></span>
-              <h2>還沒有加入小組</h2>
-              <p>建立小組後，就能和朋友共享行程並尋找共同空檔。</p>
-              <button className="button primary" onClick={() => setModal("group")}><Icon name="plus" size={16} />建立小組</button>
-              <button className="button secondary" onClick={() => setModal("join")}><Icon name="users" size={16} />用連結加入小組</button>
+              <h2>{t("empty.title")}</h2>
+              <p>{t("empty.body")}</p>
+              <button className="button primary" onClick={() => setModal("group")}><Icon name="plus" size={16} />{t("side.createGroup")}</button>
+              <button className="button secondary" onClick={() => setModal("join")}><Icon name="users" size={16} />{t("side.joinByLink")}</button>
             </section>
           ) : (
           <>
           {mode === "group" && activeGroup && (
-            <section aria-label="小組成員" className="group-members">
-              <strong>小組成員 <span>{activeGroup.members.length}</span></strong>
+            <section aria-label={t("members.label")} className="group-members">
+              <strong>{t("members.label")} <span>{activeGroup.members.length}</span></strong>
               <div className="member-list">
                 {activeGroup.members.map((member) => (
                   <span className="member-chip" key={`${activeGroup.id}-${member.id}`}>
                     <span className="member-avatar" style={{ background: memberNeonColors[member.id], color: "#0a0908", boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35)", fontWeight: 700 }}>{member.name.slice(0, 1)}</span>
-                    {member.name}{member.id === currentUserId ? "（我）" : ""}
+                    {member.name}{member.id === currentUserId ? t("members.me") : ""}
                   </span>
                 ))}
               </div>
               <div
-                aria-label="我的忙碌時間分享設定"
+                aria-label={t("members.shareAria")}
                 style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto", fontSize: 11 }}
               >
-                <span>分享我的忙碌時間</span>
+                <span>{t("members.share")}</span>
                 <button
                   type="button"
                   aria-pressed={shareBusy}
@@ -1958,15 +1973,15 @@ export default function Home() {
                     fontSize: 11,
                   }}
                 >
-                  {shareBusy ? "已開啟" : "已關閉"}
+                  {shareBusy ? t("members.on") : t("members.off")}
                 </button>
               </div>
-              <div aria-label="我的顏色" style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                <span style={{ fontSize: 10 }}>我的顏色</span>
+              <div aria-label={t("members.myColor")} style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                <span style={{ fontSize: 10 }}>{t("members.myColor")}</span>
                 {memberPalette.map((color, index) => {
                   const neon = MEMBER_NEON_PALETTES[house][index % MEMBER_NEON_PALETTES[house].length];
                   const selected = memberColors[currentUserId] === color;
-                  return <button type="button" key={color} aria-label={`我的顏色 ${color}`} aria-pressed={selected} className={`color-choice ${selected ? "color-selected" : ""}`} style={{ backgroundColor: neon, borderColor: "#0a0908", width: 20, height: 20, boxShadow: selected ? `0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.5)` : `0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45)` }} onClick={() => chooseMyColor(color)} />;
+                  return <button type="button" key={color} aria-label={t("members.myColorAria", { color })} aria-pressed={selected} className={`color-choice ${selected ? "color-selected" : ""}`} style={{ backgroundColor: neon, borderColor: "#0a0908", width: 20, height: 20, boxShadow: selected ? `0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.5)` : `0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45)` }} onClick={() => chooseMyColor(color)} />;
                 })}
               </div>
             </section>
@@ -1974,7 +1989,7 @@ export default function Home() {
           <div className="calendar-card">
             <div className="calendar-scroll">
               {calendarView === "week" ? (
-              <div aria-label="週行事曆" className="calendar-grid" role="grid">
+              <div aria-label={t("cal.weekGrid")} className="calendar-grid" role="grid">
                 <div className="calendar-corner"><span>GMT+8</span></div>
                 {dates.map((date) => (
                   <div className={`day-heading ${getDateKey(date) === todayKey ? "is-today" : ""}`} key={getDateKey(date)}>
@@ -1994,7 +2009,7 @@ export default function Home() {
                         <button
                           key={item.id}
                           className={`event-card ${item.masked ? "masked-card" : ""} ${item.group ? "group-card" : ""}`}
-                          title={item.masked ? `${memberName(item.ownerId)}：忙碌中` : item.title}
+                          title={item.masked ? t("cal.busyOf", { name: memberName(item.ownerId) }) : item.title}
                           style={{
                             left: `calc(${(lane / lanes) * 100}% + 2px)`,
                             right: "auto",
@@ -2005,10 +2020,10 @@ export default function Home() {
                               ? { backgroundColor: color.softColor, borderLeftColor: color.color }
                               : neonCardStyle(neonColor(item, categories, house))),
                           }}
-                          onClick={() => item.masked ? showToast("為保護隱私，不會顯示這段行程的詳細資訊")
+                          onClick={() => item.masked ? showToast(t("cal.privacyToast"))
                             : item.group ? void removeItem(item) : openEditEvent(item)}
                         >
-                          <span className="event-title" style={item.masked ? undefined : { color: `color-mix(in srgb, ${neonColor(item, categories, house)} 72%, #fff)`, textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{lockedIds.includes(item.id) ? `🔒 ${item.title}` : item.title}</span>
+                          <span className="event-title" style={item.masked ? undefined : { color: `color-mix(in srgb, ${neonColor(item, categories, house)} 72%, #fff)`, textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{lockedIds.includes(item.id) ? `🔒 ${titleOf(item)}` : titleOf(item)}</span>
                           <span className="event-time" style={item.masked ? undefined : { color: "rgba(255, 255, 255, 0.72)", textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{formatTime(item.start)} – {formatTime(item.end)}</span>
                         </button>
                       );
@@ -2017,8 +2032,8 @@ export default function Home() {
                 ))}
               </div>
               ) : (
-                <div className="month-grid" role="grid" aria-label="月行事曆">
-                  {weekdays.map((day) => (
+                <div className="month-grid" role="grid" aria-label={t("cal.monthGrid")}>
+                  {WEEKDAY_NAMES[lang].map((day) => (
                     <div className="month-weekday" key={day} role="columnheader">{day}</div>
                   ))}
                   {dates.map((date) => {
@@ -2042,13 +2057,13 @@ export default function Home() {
                                   ? { borderLeftColor: itemColor(item, categories, memberNeonColors).color }
                                   : neonCardStyle(neonColor(item, categories, house))),
                               }}
-                              title={`${item.title}・${dateLabel(date)} ${String(Math.floor(item.start)).padStart(2, "0")}:${item.start % 1 ? "30" : "00"}`}
+                              title={`${titleOf(item)}・${dateLabel(date)} ${String(Math.floor(item.start)).padStart(2, "0")}:${item.start % 1 ? "30" : "00"}`}
                             >
-                              {item.title}
+                              {titleOf(item)}
                             </span>
                           ))}
                           {dateItems.length > 3 && (
-                            <span className="month-more">另有 {dateItems.length - 3} 個行程</span>
+                            <span className="month-more">{t("cal.more", { n: dateItems.length - 3 })}</span>
                           )}
                         </div>
                       </div>
@@ -2057,18 +2072,18 @@ export default function Home() {
                 </div>
               )}
             </div>
-            <div className="calendar-footnote"><span><i className="footnote-dot" />共 {visibleItems.length} 個行程</span><span>所有時間皆為台北時間</span></div>
+            <div className="calendar-footnote"><span><i className="footnote-dot" />{t("cal.total", { n: visibleItems.length })}</span><span>{t("cal.tz")}</span></div>
           </div>
 
           {mode === "personal" && userItems.some((item) => hiddenIds.includes(item.id)) && (
-            <button type="button" className="add-category" onClick={() => saveHidden([])}>恢復顯示已隱藏的小組行程（{userItems.filter((item) => hiddenIds.includes(item.id)).length}）</button>
+            <button type="button" className="add-category" onClick={() => saveHidden([])}>{t("hidden.restore", { n: userItems.filter((item) => hiddenIds.includes(item.id)).length })}</button>
           )}
 
           <div className="below-calendar">
-            <div className="upcoming-title"><span className="upcoming-icon"><Icon name="clock" size={16} /></span><strong>接下來</strong><span>本週值得期待的時刻</span></div>
+            <div className="upcoming-title"><span className="upcoming-icon"><Icon name="clock" size={16} /></span><strong>{t("upcoming.title")}</strong><span>{t("upcoming.sub")}</span></div>
             <div className="upcoming-items">
               {visibleItems.slice(0, 3).map((item) => (
-                <div className="upcoming-item" key={`next-${item.id}`} style={{ ["--neon" as string]: neonColor(item, categories, house) }}><span className="upcoming-dot" style={{ backgroundColor: neonColor(item, categories, house) }} /><span className="upcoming-name" style={{ color: neonColor(item, categories, house) }}>{item.title}</span><span className="upcoming-date">{dateLabel(parseDateKey(item.date))}・{String(Math.floor(item.start)).padStart(2, "0")}:{item.start % 1 ? "30" : "00"}</span></div>
+                <div className="upcoming-item" key={`next-${item.id}`} style={{ ["--neon" as string]: neonColor(item, categories, house) }}><span className="upcoming-dot" style={{ backgroundColor: neonColor(item, categories, house) }} /><span className="upcoming-name" style={{ color: neonColor(item, categories, house) }}>{titleOf(item)}</span><span className="upcoming-date">{dateLabel(parseDateKey(item.date))}・{String(Math.floor(item.start)).padStart(2, "0")}:{item.start % 1 ? "30" : "00"}</span></div>
               ))}
             </div>
           </div>
@@ -2085,30 +2100,30 @@ export default function Home() {
               <span className="assistant-mark" style={{ flexShrink: 0 }}><Icon name="sparkles" size={19} /></span>
               <div style={{ minWidth: 0 }}>
                 <strong style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{persona.name}</strong>
-                <small style={{ whiteSpace: "nowrap" }}>{TONE_LABELS[persona.tone]}・嚴格 {persona.strictness}/5</small>
+                <small style={{ whiteSpace: "nowrap" }}>{t("ai.strict", { tone: TONE_LABELS[persona.tone], n: persona.strictness })}</small>
               </div>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={() => { startNewPersonaDraft(); setModal("persona"); }}>人設</button>
-              {messages.length > 0 && <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={clearChat}>清除</button>}
-              <button className="icon-button subtle" onClick={() => setAssistantOpen(false)} aria-label="關閉 AI 管家"><Icon name="close" size={18} /></button>
+              <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={() => { startNewPersonaDraft(); setModal("persona"); }}>{t("ai.persona")}</button>
+              {messages.length > 0 && <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={clearChat}>{t("ai.clear")}</button>}
+              <button className="icon-button subtle" onClick={() => setAssistantOpen(false)} aria-label={t("ai.close")}><Icon name="close" size={18} /></button>
             </div>
           </div>
           <div className="assistant-mode-bar" style={{ justifyContent: "space-between", alignItems: "center" }}>
             <span style={{ fontSize: 11, fontWeight: 650, color: "var(--accent, #5b47c2)" }}>
-              目前人設：{persona.name}
+              {t("x.currentPersona", { name: persona.name })}
             </span>
             <button type="button" className="button secondary" style={{ height: 24, padding: "0 8px", fontSize: 10, whiteSpace: "nowrap" }} onClick={() => { startNewPersonaDraft(); setModal("persona"); }}>
-              切換 / 管理
+              {t("x.switchManage")}
             </button>
           </div>
           <div className="assistant-content">
             <div className="assistant-welcome">
               <div className="welcome-sparkle"><Icon name="sparkles" size={21} /></div>
-              <h2>嗨，{profileName}！<br />我是{persona.name}，想安排什麼？</h2>
-              <p><strong>今天日期：</strong>{dateLabel(parseDateKey(todayKey))}（{weekdayLabel(parseDateKey(todayKey))}），說「下週幾要做什麼」或「下週幾有空嗎？」都會自動換算。</p>
-              <p>支援 MCP 工具排程與考試倒數讀書計畫（{PLAN_MODE_LABELS[planMode]}），確認後才會寫入行事曆並鎖定讀書時段。</p>
-              <p><strong>時段怎麼算：</strong>{PERIOD_GUIDE}。沒指定時段時，優先排 08:00 以後。</p>
+              <h2>{t("ai.greet", { name: userName })}<br />{t("ai.intro", { persona: persona.name })}</h2>
+              <p><strong>{t("x.todayLabel")}</strong>{t("x.todayLine", { date: dateLabel(parseDateKey(todayKey)), wd: weekdayLabel(parseDateKey(todayKey)) })}</p>
+              <p>{t("ai.welcomeBody", { mode: PLAN_MODE_LABELS[planMode] })}</p>
+              <p><strong>{t("ai.periodTitle")}</strong>{PERIOD_GUIDE}{t("ai.periodTail")}</p>
             </div>
             <McpExecutionCardList
               records={mcpRecords}
@@ -2124,49 +2139,49 @@ export default function Home() {
             ))}
             {proposal && (
               <div className="proposal-card">
-                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />排程提案</span><button onClick={() => setProposal(null)} aria-label="取消提案"><Icon name="close" size={15} /></button></div>
-                <p className="proposal-note">確認前不會新增行程；送出前會再次檢查時間衝突</p>
+                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />{t("proposal.title")}</span><button onClick={() => setProposal(null)} aria-label={t("proposal.cancelAria")}><Icon name="close" size={15} /></button></div>
+                <p className="proposal-note">{t("proposal.note")}</p>
                 {proposal.map((item, index) => (
                   <div className="proposal-row" key={index}>
                     <span className="proposal-color" style={{ backgroundColor: neonColor(item, categories, house) }} />
                     <div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <input aria-label="提案標題" className="proposal-input" value={item.title} onChange={(event) => updateProposal(index, { title: event.target.value })} />
-                        {item.locked && <span className="lock-badge">🔒 鎖定</span>}
+                        <input aria-label={t("proposal.titleAria")} className="proposal-input" value={item.title} onChange={(event) => updateProposal(index, { title: event.target.value })} />
+                        {item.locked && <span className="lock-badge">{t("proposal.locked")}</span>}
                       </div>
                       <div className="proposal-fields">
-                        <input aria-label="提案日期" className="proposal-input" type="date" min={todayKey} value={item.date} onChange={(event) => updateProposal(index, { date: event.target.value })} />
-                        {!item.group && <select aria-label="提案類別" className="proposal-input" value={item.category} onChange={(event) => updateProposal(index, { category: event.target.value })}>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select>}
+                        <input aria-label={t("proposal.dateAria")} className="proposal-input" type="date" min={todayKey} value={item.date} onChange={(event) => updateProposal(index, { date: event.target.value })} />
+                        {!item.group && <select aria-label={t("proposal.categoryAria")} className="proposal-input" value={item.category} onChange={(event) => updateProposal(index, { category: event.target.value })}>{categories.map((category) => <option key={category.id} value={category.name}>{catLabel(category.name)}</option>)}</select>}
                       </div>
                       <div className="proposal-fields">
-                        <input aria-label="提案開始時間" className="proposal-input" type="time" value={formatTime(item.start)} onChange={(event) => { if (event.target.value) updateProposal(index, { start: timeToHours(event.target.value) }); }} />
-                        <input aria-label="提案結束時間" className="proposal-input" type="time" value={item.end >= 24 ? "00:00" : formatTime(item.end)} onChange={(event) => { if (event.target.value) updateProposal(index, { end: event.target.value === "00:00" ? 24 : timeToHours(event.target.value) }); }} />
+                        <input aria-label={t("proposal.startAria")} className="proposal-input" type="time" value={formatTime(item.start)} onChange={(event) => { if (event.target.value) updateProposal(index, { start: timeToHours(event.target.value) }); }} />
+                        <input aria-label={t("proposal.endAria")} className="proposal-input" type="time" value={item.end >= 24 ? "00:00" : formatTime(item.end)} onChange={(event) => { if (event.target.value) updateProposal(index, { end: event.target.value === "00:00" ? 24 : timeToHours(event.target.value) }); }} />
                       </div>
-                      <small>{item.date ? weekdayLabel(parseDateKey(item.date)) : ""}・{item.date && hasProposalConflict(item) ? "時段有衝突或已過去" : "目前無時間衝突"}</small>
+                      <small>{item.date ? weekdayLabel(parseDateKey(item.date)) : ""}・{item.date && hasProposalConflict(item) ? t("proposal.conflict") : t("proposal.ok")}</small>
                     </div>
                   </div>
                 ))}
-                <div className="proposal-actions"><button className="proposal-cancel" onClick={() => setProposal(null)}>取消</button><button className="proposal-cancel" onClick={suggestAnother}>換一個時段</button><button className="proposal-confirm" onClick={confirmProposal}><Icon name="check" size={15} />確認排程</button></div>
+                <div className="proposal-actions"><button className="proposal-cancel" onClick={() => setProposal(null)}>{t("proposal.cancel")}</button><button className="proposal-cancel" onClick={suggestAnother}>{t("proposal.another")}</button><button className="proposal-confirm" onClick={confirmProposal}><Icon name="check" size={15} />{t("proposal.confirm")}</button></div>
               </div>
             )}
             {deleteCandidates && (
               <div className="proposal-card">
-                <div className="proposal-heading"><span>要刪除哪一個？</span><button onClick={() => setDeleteCandidates(null)} aria-label="取消刪除"><Icon name="close" size={15} /></button></div>
+                <div className="proposal-heading"><span>{t("delete.title")}</span><button onClick={() => setDeleteCandidates(null)} aria-label={t("delete.cancelAria")}><Icon name="close" size={15} /></button></div>
                 {deleteCandidates.map((item) => (
                   <div className="proposal-row" key={item.id}>
                     <span className="proposal-color" style={{ backgroundColor: neonColor(item, categories, house) }} />
-                    <div><strong>{item.title}</strong><small>{dateLabel(parseDateKey(item.date))}（{weekdayLabel(parseDateKey(item.date))}）{formatTime(item.start)} – {formatTime(item.end)}・{item.group ? `小組「${groups.find((group) => group.id === item.groupId)?.name ?? ""}」` : item.category}</small></div>
+                    <div><strong>{item.title}</strong><small>{dateLabel(parseDateKey(item.date))}（{weekdayLabel(parseDateKey(item.date))}）{formatTime(item.start)} – {formatTime(item.end)}・{item.group ? t("delete.group", { name: groups.find((group) => group.id === item.groupId)?.name ?? "" }) : catLabel(item.category)}</small></div>
                     <span style={{ display: "grid", gap: 4 }}>
-                      {item.group && !hiddenIds.includes(item.id) && <button type="button" className="button secondary" onClick={() => hideFromPersonal(item)}>只對我隱藏</button>}
-                      <button type="button" className="button secondary danger" style={{ marginRight: 0 }} onClick={() => removeItem(item)}>{item.group ? "刪除（所有人）" : "刪除"}</button>
+                      {item.group && !hiddenIds.includes(item.id) && <button type="button" className="button secondary" onClick={() => hideFromPersonal(item)}>{t("delete.hideForMe")}</button>}
+                      <button type="button" className="button secondary danger" style={{ marginRight: 0 }} onClick={() => removeItem(item)}>{item.group ? t("delete.everyone") : t("delete.one")}</button>
                     </span>
                   </div>
                 ))}
                 {deleteCandidates.length > 1 && (
                   <div className="proposal-actions">
-                    <button type="button" className="proposal-cancel" onClick={() => setDeleteCandidates(null)}>取消</button>
+                    <button type="button" className="proposal-cancel" onClick={() => setDeleteCandidates(null)}>{t("common.cancel")}</button>
                     <button type="button" className="button secondary danger" style={{ marginRight: 0 }} onClick={() => void removeAllCandidates()}>
-                      一鍵全部刪除（{deleteCandidates.length} 筆）
+                      {t("x.deleteAll", { n: deleteCandidates.length })}
                     </button>
                   </div>
                 )}
@@ -2175,22 +2190,22 @@ export default function Home() {
             <div ref={chatEndRef} />
             {quickForm === "study" && (
               <form className="proposal-card" onSubmit={submitQuickStudyForm}>
-                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />考試倒數讀書計畫</span><button type="button" onClick={() => setQuickForm(null)} aria-label="關閉表單"><Icon name="close" size={15} /></button></div>
+                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />{t("x.qStudy")}</span><button type="button" onClick={() => setQuickForm(null)} aria-label={t("x.closeForm")}><Icon name="close" size={15} /></button></div>
                 <div className="proposal-row">
                   <div style={{ width: "100%", display: "grid", gap: 6 }}>
-                    <input aria-label="科目名稱" className="proposal-input" value={studySubject} onChange={(e) => setStudySubject(e.target.value)} placeholder="考試科目，例如：作業系統" autoFocus />
+                    <input aria-label={t("x.subjectAria")} className="proposal-input" value={studySubject} onChange={(e) => setStudySubject(e.target.value)} placeholder={t("x.subjectPh")} autoFocus />
                     <div className="proposal-fields">
-                      <input aria-label="考試日期" className="proposal-input" type="date" min={todayKey} value={studyExamDate} onChange={(e) => setStudyExamDate(e.target.value)} />
-                      <input aria-label="章節數或主題" className="proposal-input" value={studyChapters} onChange={(e) => setStudyChapters(e.target.value)} placeholder="章節數(如 8)或主題" />
+                      <input aria-label={t("x.examDateAria")} className="proposal-input" type="date" min={todayKey} value={studyExamDate} onChange={(e) => setStudyExamDate(e.target.value)} />
+                      <input aria-label={t("x.chaptersAria")} className="proposal-input" value={studyChapters} onChange={(e) => setStudyChapters(e.target.value)} placeholder={t("x.chaptersPh")} />
                     </div>
                     <div className="proposal-fields">
-                      <select aria-label="每次時數" className="proposal-input" value={studySessionHours} onChange={(e) => setStudySessionHours(Number(e.target.value))}>
-                        <option value={1}>每次 1 小時</option>
-                        <option value={1.5}>每次 1.5 小時</option>
-                        <option value={2}>每次 2 小時</option>
-                        <option value={3}>每次 3 小時</option>
+                      <select aria-label={t("x.hoursAria")} className="proposal-input" value={studySessionHours} onChange={(e) => setStudySessionHours(Number(e.target.value))}>
+                        <option value={1}>{t("x.perSession", { n: 1 })}</option>
+                        <option value={1.5}>{t("x.perSession", { n: 1.5 })}</option>
+                        <option value={2}>{t("x.perSession", { n: 2 })}</option>
+                        <option value={3}>{t("x.perSession", { n: 3 })}</option>
                       </select>
-                      <select aria-label="排程模式" className="proposal-input" value={planMode} onChange={(e) => setPlanMode(e.target.value as PlanMode)}>
+                      <select aria-label={t("x.planModeAria")} className="proposal-input" value={planMode} onChange={(e) => setPlanMode(e.target.value as PlanMode)}>
                         <option value="chill">爽爽模式</option>
                         <option value="parent">爸媽模式</option>
                       </select>
@@ -2198,116 +2213,116 @@ export default function Home() {
                   </div>
                 </div>
                 <div className="proposal-actions">
-                  <button type="button" className="proposal-cancel" onClick={() => setQuickForm(null)}>取消</button>
-                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />產生讀書計畫</button>
+                  <button type="button" className="proposal-cancel" onClick={() => setQuickForm(null)}>{t("common.cancel")}</button>
+                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />{t("x.genStudy")}</button>
                 </div>
               </form>
             )}
             {quickForm === "schedule" && (
               <form className="proposal-card" onSubmit={submitQuickScheduleForm}>
-                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />快速排程</span><button type="button" onClick={() => setQuickForm(null)} aria-label="關閉"><Icon name="close" size={15} /></button></div>
-                <p className="proposal-note">填寫你要安排的事項，系統會透過 MCP 自動找空檔</p>
+                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />{t("x.quickSchedTitle")}</span><button type="button" onClick={() => setQuickForm(null)} aria-label={t("common.close")}><Icon name="close" size={15} /></button></div>
+                <p className="proposal-note">{t("x.quickSchedNote")}</p>
                 {quickRows.map((row, idx) => (
                   <div className="proposal-row" key={idx}>
                     <div style={{ width: "100%", display: "grid", gap: 5 }}>
                       <div style={{ display: "flex", gap: 4 }}>
-                        <input aria-label={`事項 ${idx + 1}`} className="proposal-input" value={row.title} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, title: e.target.value } : r))} placeholder={idx === 0 ? "要做的事（例如：英文單字、寫報告）" : "其他事項（選填，例如：慢跑、看電影）"} />
-                        {quickRows.length > 1 && <button type="button" className="icon-button subtle" aria-label="移除此列" onClick={() => setQuickRows((prev) => prev.filter((_, i) => i !== idx))}><Icon name="close" size={13} /></button>}
+                        <input aria-label={t("x.itemAria", { n: idx + 1 })} className="proposal-input" value={row.title} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, title: e.target.value } : r))} placeholder={idx === 0 ? t("x.itemPh1") : t("x.itemPh2")} />
+                        {quickRows.length > 1 && <button type="button" className="icon-button subtle" aria-label={t("x.removeRow")} onClick={() => setQuickRows((prev) => prev.filter((_, i) => i !== idx))}><Icon name="close" size={13} /></button>}
                       </div>
                       <div className="proposal-fields">
-                        <input aria-label="日期" className="proposal-input" type="date" min={todayKey} value={row.date} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, date: e.target.value } : r))} />
-                        <select aria-label="時段" className="proposal-input" value={row.period} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, period: e.target.value } : r))}>
-                          <option value="上午">上午</option>
-                          <option value="下午">下午</option>
-                          <option value="晚上">晚上</option>
-                          <option value="不限">不限</option>
+                        <input aria-label={t("form.date")} className="proposal-input" type="date" min={todayKey} value={row.date} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, date: e.target.value } : r))} />
+                        <select aria-label={t("x.periodAria")} className="proposal-input" value={row.period} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, period: e.target.value } : r))}>
+                          <option value="上午">{t("x.morning")}</option>
+                          <option value="下午">{t("x.afternoon")}</option>
+                          <option value="晚上">{t("x.evening")}</option>
+                          <option value="不限">{t("x.anytime")}</option>
                         </select>
-                        <select aria-label="時數" className="proposal-input" value={row.duration} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, duration: Number(e.target.value) } : r))}>
-                          <option value={0.5}>0.5 小時</option>
-                          <option value={1}>1 小時</option>
-                          <option value={1.5}>1.5 小時</option>
-                          <option value={2}>2 小時</option>
-                          <option value={3}>3 小時</option>
+                        <select aria-label={t("x.durationAria")} className="proposal-input" value={row.duration} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, duration: Number(e.target.value) } : r))}>
+                          <option value={0.5}>{t("x.hours", { n: 0.5 })}</option>
+                          <option value={1}>{t("x.hours", { n: 1 })}</option>
+                          <option value={1.5}>{t("x.hours", { n: 1.5 })}</option>
+                          <option value={2}>{t("x.hours", { n: 2 })}</option>
+                          <option value={3}>{t("x.hours", { n: 3 })}</option>
                         </select>
                       </div>
                     </div>
                   </div>
                 ))}
                 <div className="proposal-actions">
-                  <button type="button" className="proposal-cancel" onClick={() => setQuickRows((prev) => [...prev, { title: "", date: prev[0]?.date || todayKey, period: "下午", duration: 1 }])}>＋ 新增一列</button>
-                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />產生排程提案</button>
+                  <button type="button" className="proposal-cancel" onClick={() => setQuickRows((prev) => [...prev, { title: "", date: prev[0]?.date || todayKey, period: "下午", duration: 1 }])}>{t("x.addRow")}</button>
+                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />{t("x.genSchedule")}</button>
                 </div>
               </form>
             )}
             {quickForm === "availability" && (
               <form className="proposal-card" onSubmit={submitQuickAvailabilityForm}>
-                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />查詢可用空檔</span><button type="button" onClick={() => setQuickForm(null)} aria-label="關閉"><Icon name="close" size={15} /></button></div>
+                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />{t("x.availTitle")}</span><button type="button" onClick={() => setQuickForm(null)} aria-label={t("common.close")}><Icon name="close" size={15} /></button></div>
                 <div className="proposal-row">
                   <div style={{ width: "100%", display: "grid", gap: 6 }}>
                     <div className="proposal-fields">
-                      <select aria-label="查詢日期範圍" className="proposal-input" value={availScope} onChange={(e) => setAvailScope(e.target.value as typeof availScope)}>
-                        <option value="today">今天</option>
-                        <option value="tomorrow">明天</option>
-                        <option value="this-week">本週</option>
-                        <option value="next-week">下週</option>
-                        <option value="this-month">本月</option>
-                        <option value="next-month">下個月</option>
-                        <option value="this-year">今年</option>
-                        <option value="next-year">明年</option>
+                      <select aria-label={t("x.scopeAria")} className="proposal-input" value={availScope} onChange={(e) => setAvailScope(e.target.value as typeof availScope)}>
+                        <option value="today">{t("cal.today")}</option>
+                        <option value="tomorrow">{t("x.tomorrow")}</option>
+                        <option value="this-week">{t("x.thisWeek")}</option>
+                        <option value="next-week">{t("x.nextWeek")}</option>
+                        <option value="this-month">{t("x.thisMonth")}</option>
+                        <option value="next-month">{t("x.nextMonth")}</option>
+                        <option value="this-year">{t("x.thisYear")}</option>
+                        <option value="next-year">{t("x.nextYear")}</option>
                       </select>
-                      <select aria-label="時段偏好" className="proposal-input" value={availPeriod} onChange={(e) => setAvailPeriod(e.target.value)}>
-                        <option value="不限">全天時段</option>
-                        <option value="上午">上午</option>
-                        <option value="下午">下午</option>
-                        <option value="晚上">晚上</option>
+                      <select aria-label={t("x.periodPrefAria")} className="proposal-input" value={availPeriod} onChange={(e) => setAvailPeriod(e.target.value)}>
+                        <option value="不限">{t("x.allDay")}</option>
+                        <option value="上午">{t("x.morning")}</option>
+                        <option value="下午">{t("x.afternoon")}</option>
+                        <option value="晚上">{t("x.evening")}</option>
                       </select>
-                      <select aria-label="需要時數" className="proposal-input" value={availDuration} onChange={(e) => setAvailDuration(Number(e.target.value))}>
-                        <option value={0.5}>0.5 小時</option>
-                        <option value={1}>1 小時</option>
-                        <option value={1.5}>1.5 小時</option>
-                        <option value={2}>2 小時</option>
-                        <option value={3}>3 小時</option>
-                        <option value={4}>4 小時</option>
+                      <select aria-label={t("x.needHoursAria")} className="proposal-input" value={availDuration} onChange={(e) => setAvailDuration(Number(e.target.value))}>
+                        <option value={0.5}>{t("x.hours", { n: 0.5 })}</option>
+                        <option value={1}>{t("x.hours", { n: 1 })}</option>
+                        <option value={1.5}>{t("x.hours", { n: 1.5 })}</option>
+                        <option value={2}>{t("x.hours", { n: 2 })}</option>
+                        <option value={3}>{t("x.hours", { n: 3 })}</option>
+                        <option value={4}>{t("x.hours", { n: 4 })}</option>
                       </select>
                     </div>
                   </div>
                 </div>
                 <div className="proposal-actions">
-                  <button type="button" className="proposal-cancel" onClick={() => setQuickForm(null)}>取消</button>
-                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />查詢空檔</button>
+                  <button type="button" className="proposal-cancel" onClick={() => setQuickForm(null)}>{t("common.cancel")}</button>
+                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />{t("x.searchSlots")}</button>
                 </div>
               </form>
             )}
             <div className="suggestions">
-              <span>快速開始</span>
-              <button type="button" onClick={openQuickStudyForm}>考試倒數讀書計畫 <Icon name="arrow" size={14} /></button>
-              <button type="button" onClick={openQuickScheduleForm}>安排學習與休息 <Icon name="arrow" size={14} /></button>
-              <button type="button" onClick={openQuickAvailabilityForm}>查詢本週可用空檔 <Icon name="arrow" size={14} /></button>
+              <span>{t("x.quickStart")}</span>
+              <button type="button" onClick={openQuickStudyForm}>{t("x.qStudy")} <Icon name="arrow" size={14} /></button>
+              <button type="button" onClick={openQuickScheduleForm}>{t("x.qSchedule")} <Icon name="arrow" size={14} /></button>
+              <button type="button" onClick={openQuickAvailabilityForm}>{t("x.qAvail")} <Icon name="arrow" size={14} /></button>
             </div>
           </div>
           <form className="assistant-input-area" onSubmit={sendMessage}>
-            <label className="sr-only" htmlFor="assistant-prompt">輸入排程需求</label>
-            <textarea id="assistant-prompt" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="輸入你想安排的事情…" rows={2} />
-            <div className="input-bottom"><span>Enter 換行・點擊右側箭頭送出</span><button type="submit" disabled={!draft.trim()} aria-label="送出訊息"><Icon name="arrow" size={17} /></button></div>
+            <label className="sr-only" htmlFor="assistant-prompt">{t("ai.promptLabel")}</label>
+            <textarea id="assistant-prompt" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={t("ai.placeholder")} rows={2} />
+            <div className="input-bottom"><span>{t("x.enterNewline")}</span><button type="submit" disabled={!draft.trim()} aria-label={t("ai.send")}><Icon name="arrow" size={17} /></button></div>
           </form>
-          <div className="assistant-disclaimer">AI 提案僅供參考，確認後才會加入行事曆</div>
+          <div className="assistant-disclaimer">{t("ai.disclaimer")}</div>
         </aside>
       ) : (
-        <button className="assistant-fab" onClick={() => setAssistantOpen(true)}><Icon name="sparkles" size={18} />AI 管家</button>
+        <button className="assistant-fab" onClick={() => setAssistantOpen(true)}><Icon name="sparkles" size={18} />{t("ai.fab")}</button>
       )}
 
       {modal && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div className="modal-header">
-              <div><div className="modal-eyebrow">{modal === "event" ? "留一段時間給自己" : modal === "category" ? "整理你的生活節奏" : modal === "persona" ? "打造專屬時間夥伴" : modal === "rename-group" ? "管理小組資訊" : "把朋友聚在一起"}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? "編輯行程" : "新增行程") : modal === "category" ? (editingCategoryId ? "編輯類別" : "新增類別") : modal === "persona" ? "管理與自訂 AI 人設" : modal === "rename-group" ? "修改小組名稱" : modal === "join" ? "加入小組" : "建立小組"}</h2></div>
-              <button className="icon-button subtle" onClick={() => setModal(null)} aria-label="關閉"><Icon name="close" /></button>
+              <div><div className="modal-eyebrow">{modal === "event" ? t("modal.event.eyebrow") : modal === "category" ? t("modal.category.eyebrow") : modal === "persona" ? t("modal.persona.eyebrow") : modal === "rename-group" ? t("x.renameEyebrow") : t("modal.group.eyebrow")}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? t("modal.event.edit") : t("modal.event.new")) : modal === "category" ? (editingCategoryId ? t("modal.category.edit") : t("modal.category.new")) : modal === "persona" ? t("x.pModalTitle") : modal === "rename-group" ? t("x.renameTitle") : modal === "join" ? t("modal.join.title") : t("modal.group.title")}</h2></div>
+              <button className="icon-button subtle" onClick={() => setModal(null)} aria-label={t("common.close")}><Icon name="close" /></button>
             </div>
             {modal === "event" && (
               <form className="modal-form" onSubmit={saveEvent}>
-                <label>行程標題<input autoFocus value={eventTitle} onChange={(event) => setEventTitle(event.target.value)} placeholder="例如：準備設計提案" /></label>
-                {(mode === "personal" || editingEventId) && <label>類別<select value={eventCategory} onChange={(event) => setEventCategory(event.target.value)}>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select></label>}
-                <label>日期<input aria-label="日期" type="date" min={editingEventId ? undefined : todayKey} value={eventDay} onChange={(event) => {
+                <label>{t("form.eventTitle")}<input autoFocus value={eventTitle} onChange={(event) => setEventTitle(event.target.value)} placeholder={t("form.eventTitlePh")} /></label>
+                {(mode === "personal" || editingEventId) && <label>{t("form.category")}<select value={eventCategory} onChange={(event) => setEventCategory(event.target.value)}>{categories.map((category) => <option key={category.id} value={category.name}>{catLabel(category.name)}</option>)}</select></label>}
+                <label>{t("form.date")}<input aria-label={t("form.date")} type="date" min={editingEventId ? undefined : todayKey} value={eventDay} onChange={(event) => {
                   const selectedDate = event.target.value;
                   setEventDay(selectedDate);
                   if (selectedDate === todayKey && isPastSchedule(selectedDate, timeToHours(eventStart))) {
@@ -2318,70 +2333,70 @@ export default function Home() {
                     }
                   }
                 }} /></label>
-                <div className="form-time-row"><label>開始時間<input type="time" value={eventStart} onChange={(event) => {
+                <div className="form-time-row"><label>{t("form.start")}<input type="time" value={eventStart} onChange={(event) => {
                   const start = event.target.value;
                   setEventStart(start);
                   if (eventEnd !== "00:00" && timeToMinutes(eventEnd) <= timeToMinutes(start)) {
                     const endMinutes = Math.min(timeToMinutes(start) + 60, 23 * 60 + 59);
                     setEventEnd(`${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`);
                   }
-                }} /></label><label>結束時間<input type="time" value={eventEnd} onChange={(event) => setEventEnd(event.target.value)} /></label></div>
-                <p className="modal-description">可安排 06:00 到 24:00；結束時間填 00:00（上午 12:00）代表晚上 12 點。</p>
-                <div className="modal-actions">{editingEventId && <button type="button" className="button secondary danger" onClick={deleteEvent}>刪除行程</button>}<button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存行程</button></div>
+                }} /></label><label>{t("form.end")}<input type="time" value={eventEnd} onChange={(event) => setEventEnd(event.target.value)} /></label></div>
+                <p className="modal-description">{t("form.timeNote")}</p>
+                <div className="modal-actions">{editingEventId && <button type="button" className="button secondary danger" onClick={deleteEvent}>{t("form.deleteEvent")}</button>}<button type="button" className="button secondary" onClick={() => setModal(null)}>{t("common.cancel")}</button><button type="submit" className="button primary">{t("form.saveEvent")}</button></div>
               </form>
             )}
             {modal === "category" && (
               <form className="modal-form" onSubmit={saveCategory}>
-                <label>類別名稱<input autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="例如：運動、社團" /></label>
-                <div className="color-picker-label">選擇代表色彩</div>
-                <div className="color-picker">{categoryPalette.map((color, index) => <button type="button" aria-label={`選擇色彩 ${color}`} aria-pressed={categoryColor === color} className={`color-choice neon-choice ${categoryColor === color ? "color-selected" : ""}`} style={{
+                <label>{t("form.categoryName")}<input autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder={t("form.categoryNamePh")} /></label>
+                <div className="color-picker-label">{t("form.pickColor")}</div>
+                <div className="color-picker">{categoryPalette.map((color, index) => <button type="button" aria-label={t("form.pickColorAria", { color })} aria-pressed={categoryColor === color} className={`color-choice neon-choice ${categoryColor === color ? "color-selected" : ""}`} style={{
                   backgroundColor: neonColors[index],
                   borderColor: "#0a0908",
                   boxShadow: categoryColor === color
                     ? `0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.5)`
                     : `0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45)`,
                 }} onClick={() => setCategoryColor(color)} key={color} />)}</div>
-                <div className="modal-actions">{editingCategoryId && <button type="button" className="button secondary danger" onClick={deleteCategory}>刪除類別</button>}<button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存類別</button></div>
+                <div className="modal-actions">{editingCategoryId && <button type="button" className="button secondary danger" onClick={deleteCategory}>{t("form.deleteCategory")}</button>}<button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存類別</button></div>
               </form>
             )}
             {modal === "join" && (
               <form className="modal-form" onSubmit={joinByLink}>
-                <p className="modal-description">請朋友在他的小組按「複製邀請連結」，再貼到這裡。</p>
-                <label>邀請連結<input autoFocus value={joinLink} onChange={(event) => setJoinLink(event.target.value)} placeholder="貼上邀請連結" /></label>
-                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">加入小組</button></div>
+                <p className="modal-description">{t("form.joinDesc")}</p>
+                <label>{t("form.inviteLink")}<input autoFocus value={joinLink} onChange={(event) => setJoinLink(event.target.value)} placeholder={t("form.inviteLinkPh")} /></label>
+                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>{t("common.cancel")}</button><button type="submit" className="button primary">{t("form.join")}</button></div>
               </form>
             )}
             {modal === "persona" && (
               <div className="modal-form" style={{ gap: 14 }}>
                 <form className="modal-form" onSubmit={savePersonaSettings}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <strong style={{ fontSize: 13 }}>{editingPersonaId ? "編輯人設" : "1. 建立新人設"}</strong>
+                    <strong style={{ fontSize: 13 }}>{editingPersonaId ? t("x.pEdit") : t("x.pNew")}</strong>
                     {editingPersonaId && (
                       <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={startNewPersonaDraft}>
-                        改為新增人設
+                        {t("x.pSwitchNew")}
                       </button>
                     )}
                   </div>
                   <label>
-                    先幫他取名字
-                    <input autoFocus value={personaDraft.name} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, name: event.target.value }))} placeholder="例如：猴子管家、學霸夥伴" />
+                    {t("x.pNameLabel")}
+                    <input autoFocus value={personaDraft.name} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, name: event.target.value }))} placeholder={t("x.pNamePh")} />
                   </label>
                   <label>
-                    寫下他的人設（可自訂或點下方選項）
+                    {t("x.pDescLabel")}
                     <textarea
                       rows={2}
                       value={personaDraft.description ?? ""}
                       onChange={(event) => setPersonaDraft((prev) => ({ ...prev, description: event.target.value }))}
-                      placeholder="例如：講話像活潑的朋友，會一直提醒我不要拖延，但也會鼓勵我！"
+                      placeholder={t("x.pDescPh")}
                       style={{ width: "100%", padding: 8, borderRadius: 8, border: "1px solid var(--border)", fontSize: 12 }}
                     />
                   </label>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     {[
-                      { label: "溫柔鼓勵", tone: "warm" as PersonaTone, strictness: 2 as const, desc: "語氣溫柔體貼，會在忙碌時給予鼓勵與貼心提醒。", catchphrase: "慢慢來沒關係，我們一起完成！" },
-                      { label: "元氣夥伴", tone: "energetic" as PersonaTone, strictness: 3 as const, desc: "充滿活力又像朋友一樣，陪你一起衝刺進度。", catchphrase: "衝啊！今天也要元氣滿滿！" },
-                      { label: "冷靜秘書", tone: "professional" as PersonaTone, strictness: 3 as const, desc: "條理分明、精準有效率，專注於時間最佳配置。", catchphrase: "已為您完成排程規劃。" },
-                      { label: "嚴格督導", tone: "strict" as PersonaTone, strictness: 5 as const, desc: "絕不允許拖延，嚴格把關每一段讀書與工作進度。", catchphrase: "專心做事，不准偷懶！" },
+                      { label: t("x.pre1"), tone: "warm" as PersonaTone, strictness: 2 as const, desc: "語氣溫柔體貼，會在忙碌時給予鼓勵與貼心提醒。", catchphrase: "慢慢來沒關係，我們一起完成！" },
+                      { label: t("x.pre2"), tone: "energetic" as PersonaTone, strictness: 3 as const, desc: "充滿活力又像朋友一樣，陪你一起衝刺進度。", catchphrase: "衝啊！今天也要元氣滿滿！" },
+                      { label: t("x.pre3"), tone: "professional" as PersonaTone, strictness: 3 as const, desc: "條理分明、精準有效率，專注於時間最佳配置。", catchphrase: "已為您完成排程規劃。" },
+                      { label: t("x.pre4"), tone: "strict" as PersonaTone, strictness: 5 as const, desc: "絕不允許拖延，嚴格把關每一段讀書與工作進度。", catchphrase: "專心做事，不准偷懶！" },
                     ].map((preset) => (
                       <button
                         key={preset.label}
@@ -2401,27 +2416,27 @@ export default function Home() {
                     ))}
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                    <label>語氣
+                    <label>{t("form.tone")}
                       <select value={personaDraft.tone} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, tone: event.target.value as PersonaTone }))}>
                         {(Object.keys(TONE_LABELS) as PersonaTone[]).map((toneKey) => (
                           <option key={toneKey} value={toneKey}>{TONE_LABELS[toneKey]}</option>
                         ))}
                       </select>
                     </label>
-                    <label>口頭禪
-                      <input value={personaDraft.catchphrase} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, catchphrase: event.target.value }))} placeholder="選填" />
+                    <label>{t("form.catchphrase")}
+                      <input value={personaDraft.catchphrase} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, catchphrase: event.target.value }))} placeholder={t("x.optional")} />
                     </label>
                   </div>
-                  <label>嚴格程度（{personaDraft.strictness} / 5）
+                  <label>{t("form.strictness", { n: personaDraft.strictness })}
                     <input type="range" min={1} max={5} value={personaDraft.strictness} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, strictness: Number(event.target.value) as 1 | 2 | 3 | 4 | 5 }))} />
                   </label>
                   <div className="modal-actions">
-                    <button type="submit" className="button primary">{editingPersonaId ? "確認更新" : "確認新增"}</button>
+                    <button type="submit" className="button primary">{editingPersonaId ? t("x.pUpdate") : t("x.pAdd")}</button>
                   </div>
                 </form>
 
                 <div style={{ display: "grid", gap: 8, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
-                  <strong style={{ fontSize: 13 }}>2. 選擇人設（先前自訂與系統原本人設）</strong>
+                  <strong style={{ fontSize: 13 }}>{t("x.pListTitle")}</strong>
                   <div style={{ display: "grid", gap: 6, maxHeight: 165, overflowY: "auto" }}>
                     {personaStore.personas.map((item) => {
                       const isActive = item.id === personaStore.activeId;
@@ -2430,37 +2445,37 @@ export default function Home() {
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                               <strong style={{ fontSize: 12 }}>{item.name}</strong>
-                              {item.isDefault && <span style={{ fontSize: 9, color: "#888895" }}>系統預設</span>}
-                              {isActive && <span className="persona-active-badge">使用中</span>}
+                              {item.isDefault && <span style={{ fontSize: 9, color: "#888895" }}>{t("x.pBuiltin")}</span>}
+                              {isActive && <span className="persona-active-badge">{t("x.pActive")}</span>}
                             </div>
                             <small style={{ color: "#7e808d", fontSize: 10 }}>
-                              {TONE_LABELS[item.tone]}・嚴格 {item.strictness}/5{item.description ? `・${item.description}` : ""}
+                              {t("ai.strict", { tone: TONE_LABELS[item.tone], n: item.strictness })}{item.description ? `・${item.description}` : ""}
                             </small>
                           </div>
                           <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-                            {!isActive && <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => selectPersona(item.id)}>選擇</button>}
-                            <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => editSavedPersona(item)}>編輯</button>
-                            {!item.isDefault && <button type="button" className="button secondary danger" style={{ padding: "3px 8px", fontSize: 10, marginRight: 0 }} onClick={() => removePersona(item.id)}>刪除</button>}
+                            {!isActive && <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => selectPersona(item.id)}>{t("x.pChoose")}</button>}
+                            <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => editSavedPersona(item)}>{t("x.pEditBtn")}</button>
+                            {!item.isDefault && <button type="button" className="button secondary danger" style={{ padding: "3px 8px", fontSize: 10, marginRight: 0 }} onClick={() => removePersona(item.id)}>{t("delete.one")}</button>}
                           </div>
                         </div>
                       );
                     })}
                   </div>
-                  <small style={{ color: "#888895", fontSize: 10 }}>刪除人設後，與該人設的所有聊天紀錄仍會完整保留。</small>
+                  <small style={{ color: "#888895", fontSize: 10 }}>{t("x.pKeepNote")}</small>
                 </div>
               </div>
             )}
             {modal === "rename-group" && activeGroup && (
               <form className="modal-form" onSubmit={renameActiveGroup}>
-                <label>新的小組名稱<input autoFocus value={renameGroupName} onChange={(event) => setRenameGroupName(event.target.value)} placeholder="輸入新的小組名稱" maxLength={MAX_GROUP_NAME_LENGTH} /><small>最多 {MAX_GROUP_NAME_LENGTH} 個字</small></label>
-                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存名稱</button></div>
+                <label>{t("x.newGroupName")}<input autoFocus value={renameGroupName} onChange={(event) => setRenameGroupName(event.target.value)} placeholder={t("x.newGroupNamePh")} maxLength={MAX_GROUP_NAME_LENGTH} /><small>{t("x.maxChars", { n: MAX_GROUP_NAME_LENGTH })}</small></label>
+                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>{t("common.cancel")}</button><button type="submit" className="button primary">{t("x.saveName")}</button></div>
               </form>
             )}
             {modal === "group" && (
               <form className="modal-form" onSubmit={createGroup}>
-                <p className="modal-description">建立小組後就能和朋友共享行程，一起找到適合大家的時間。</p>
-                <label>小組名稱<input autoFocus aria-describedby="group-name-hint" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="例如：週末登山夥伴" maxLength={MAX_GROUP_NAME_LENGTH} /><small id="group-name-hint">最多 {MAX_GROUP_NAME_LENGTH} 個字；建立後可按「複製邀請連結」邀請朋友。</small></label>
-                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">建立小組</button></div>
+                <p className="modal-description">{t("form.groupDesc")}</p>
+                <label>{t("form.groupName")}<input autoFocus aria-describedby="group-name-hint" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder={t("form.groupNamePh")} maxLength={MAX_GROUP_NAME_LENGTH} /><small id="group-name-hint">{t("form.groupHint", { n: MAX_GROUP_NAME_LENGTH })}</small></label>
+                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>{t("common.cancel")}</button><button type="submit" className="button primary">{t("form.createGroup")}</button></div>
               </form>
             )}
           </section>
