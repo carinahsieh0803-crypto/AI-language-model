@@ -5,7 +5,7 @@ import {
   parseAvailabilityDuration,
 } from "./ai-scheduling";
 import { formatReplyWithPersona, DEFAULT_AI_PERSONA, type AiPersona } from "./ai-persona";
-import { getDateKey, parseDateKey, shiftCalendarDate } from "./calendar";
+import { getDateKey, parseDateKey } from "./calendar";
 import type { McpClient } from "./mcp/client";
 import type {
   McpExecutionRecord,
@@ -80,6 +80,148 @@ function resolveExamDateKey(month: number, day: number, now: Date): string | nul
     candidate = new Date(today.getFullYear() + 1, month - 1, day, 12);
   }
   return getDateKey(candidate);
+}
+
+const WEEKDAY_CHARS = "一二三四五六日天";
+
+function getMondayOfWeek(now: Date, weekOffset = 0): Date {
+  const base = parseDateKey(getDateKey(now));
+  const day = base.getDay();
+  const offsetToMonday = day === 0 ? -6 : 1 - day;
+  base.setDate(base.getDate() + offsetToMonday + weekOffset * 7);
+  return base;
+}
+
+export function resolveTargetDateKeys(
+  text: string,
+  now: Date,
+  viewDateKeys?: string[],
+): { dateKeys?: string[]; label: string } {
+  const todayKey = getDateKey(now);
+  const today = parseDateKey(todayKey);
+
+  if (/大後天/.test(text)) {
+    const d = new Date(today);
+    d.setDate(d.getDate() + 3);
+    return { dateKeys: [getDateKey(d)], label: "大後天" };
+  }
+  if (/後天/.test(text)) {
+    const d = new Date(today);
+    d.setDate(d.getDate() + 2);
+    return { dateKeys: [getDateKey(d)], label: "後天" };
+  }
+  if (/明天|明早|明晚/.test(text)) {
+    const d = new Date(today);
+    d.setDate(d.getDate() + 1);
+    return { dateKeys: [getDateKey(d)], label: "明天" };
+  }
+  if (/今天|今日|今晚/.test(text)) {
+    return { dateKeys: [todayKey], label: "今天" };
+  }
+
+  const weekdayMatch = text.match(new RegExp(`(下下|下個|下|這個|這|本)?(?:週|周|星期|禮拜)([${WEEKDAY_CHARS}])(?!末)`));
+  if (weekdayMatch) {
+    const prefix = weekdayMatch[1] ?? "";
+    const weekdayIdx = Math.min(WEEKDAY_CHARS.indexOf(weekdayMatch[2]), 6);
+    const weekOffset = prefix === "下下" ? 2 : prefix.startsWith("下") ? 1 : 0;
+    const monday = getMondayOfWeek(now, weekOffset);
+    const target = new Date(monday);
+    target.setDate(monday.getDate() + weekdayIdx);
+    if (!prefix && getDateKey(target) < todayKey) {
+      target.setDate(target.getDate() + 7);
+    }
+    return { dateKeys: [getDateKey(target)], label: weekdayMatch[0] };
+  }
+
+  const weekendMatch = text.match(/(下下|下個|下|這個|這|本)?(週末|周末)/);
+  if (weekendMatch) {
+    const weekOffset = weekendMatch[1] === "下下" ? 2 : weekendMatch[1]?.startsWith("下") ? 1 : 0;
+    const monday = getMondayOfWeek(now, weekOffset);
+    return {
+      dateKeys: [5, 6].map((idx) => {
+        const d = new Date(monday);
+        d.setDate(monday.getDate() + idx);
+        return getDateKey(d);
+      }),
+      label: weekendMatch[0],
+    };
+  }
+
+  if (/下下(?:週|周|星期|禮拜)/.test(text)) {
+    const monday = getMondayOfWeek(now, 2);
+    return {
+      dateKeys: Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(monday);
+        d.setDate(monday.getDate() + i);
+        return getDateKey(d);
+      }),
+      label: "下下週",
+    };
+  }
+
+  if (/下(?:個)?(?:週|周|星期|禮拜)/.test(text)) {
+    const monday = getMondayOfWeek(now, 1);
+    return {
+      dateKeys: Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(monday);
+        d.setDate(monday.getDate() + i);
+        return getDateKey(d);
+      }),
+      label: "下週",
+    };
+  }
+
+  if (/下(?:個)?月/.test(text)) {
+    const start = new Date(today.getFullYear(), today.getMonth() + 1, 1, 12);
+    const end = new Date(today.getFullYear(), today.getMonth() + 2, 0, 12);
+    const keys: string[] = [];
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      keys.push(getDateKey(d));
+    }
+    return { dateKeys: keys, label: "下個月" };
+  }
+
+  if (/本月|這(?:個)?月/.test(text)) {
+    const end = new Date(today.getFullYear(), today.getMonth() + 1, 0, 12);
+    const keys: string[] = [];
+    for (let d = new Date(today); d <= end; d.setDate(d.getDate() + 1)) {
+      keys.push(getDateKey(d));
+    }
+    return { dateKeys: keys, label: "本月" };
+  }
+
+  if (/明年/.test(text)) {
+    const start = new Date(today.getFullYear() + 1, 0, 1, 12);
+    const end = new Date(today.getFullYear() + 1, 11, 31, 12);
+    const keys: string[] = [];
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      keys.push(getDateKey(d));
+    }
+    return { dateKeys: keys, label: "明年" };
+  }
+
+  if (/今年/.test(text)) {
+    const end = new Date(today.getFullYear(), 11, 31, 12);
+    const keys: string[] = [];
+    for (let d = new Date(today); d <= end; d.setDate(d.getDate() + 1)) {
+      keys.push(getDateKey(d));
+    }
+    return { dateKeys: keys, label: "今年" };
+  }
+
+  if (/本(?:週|周)|這(?:個)?(?:週|周)/.test(text)) {
+    const monday = getMondayOfWeek(now, 0);
+    const keys = viewDateKeys && viewDateKeys.length > 0
+      ? viewDateKeys
+      : Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(monday);
+        d.setDate(monday.getDate() + i);
+        return getDateKey(d);
+      });
+    return { dateKeys: keys, label: "本週" };
+  }
+
+  return { dateKeys: viewDateKeys, label: "本週" };
 }
 
 export function isStudyPlanRequest(text: string): boolean {
@@ -226,30 +368,11 @@ export async function runButlerWithMcp(options: {
     };
   }
 
-  if (/有什麼行程|有什麼安排|行程表|課表|查.*行程|看.*行程|行事曆有|今天要幹嘛|明天要幹嘛/.test(text) && hasTool("list_events")) {
-    let dateKeys: string[] | undefined;
-    if (/今天|今日/.test(text)) {
-      dateKeys = [getDateKey(now)];
-    } else if (/明天/.test(text)) {
-      const t = new Date(now);
-      t.setDate(t.getDate() + 1);
-      dateKeys = [getDateKey(t)];
-    } else if (/下週|下周/.test(text)) {
-      const nextMonday = shiftCalendarDate(now, "week", 1);
-      const day = nextMonday.getDay();
-      const offsetToMonday = day === 0 ? -6 : 1 - day;
-      nextMonday.setDate(nextMonday.getDate() + offsetToMonday);
-      dateKeys = Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(nextMonday);
-        d.setDate(nextMonday.getDate() + i);
-        return getDateKey(d);
-      });
-    } else if (/本週|這週|本周|這周/.test(text)) {
-      dateKeys = options.viewDateKeys;
-    }
+  if (/有什麼行程|有什麼安排|行程表|課表|查.*行程|看.*行程|行事曆有|(?:今天|明天|後天|大後天|(?:這|本|下|下下)?(?:週|周|星期|禮拜)[一二三四五六日天]?|週末|周末)要幹嘛/.test(text) && hasTool("list_events")) {
+    const resolved = resolveTargetDateKeys(text, now, options.viewDateKeys);
 
     const { result, record } = await options.mcpClient.callTool("list_events", {
-      ...(dateKeys ? { dateKeys } : {}),
+      ...(resolved.dateKeys ? { dateKeys: resolved.dateKeys } : {}),
     });
     toolRecords.push(record);
     return {
@@ -284,35 +407,35 @@ export async function runButlerWithMcp(options: {
       };
     }
 
-    const nextWeekRequested = /下週|下周/.test(text);
-    const baseWeekKeys = options.viewDateKeys ?? [];
-    let dateKeys: string[];
-    if (isFollowUp) {
-      dateKeys = options.lastAvailabilityQuery!.dateKeys;
-    } else if (nextWeekRequested) {
-      const nextMonday = shiftCalendarDate(now, "week", 1);
-      const day = nextMonday.getDay();
-      const offsetToMonday = day === 0 ? -6 : 1 - day;
-      nextMonday.setDate(nextMonday.getDate() + offsetToMonday);
-      dateKeys = Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(nextMonday);
-        d.setDate(nextMonday.getDate() + i);
-        return getDateKey(d);
-      });
-    } else {
-      dateKeys = baseWeekKeys;
-    }
-
-    const periodLabel = isFollowUp
-      ? options.lastAvailabilityQuery!.periodLabel
-      : nextWeekRequested ? "下週" : "本週";
+    const resolved = isFollowUp
+      ? { dateKeys: options.lastAvailabilityQuery!.dateKeys, label: options.lastAvailabilityQuery!.periodLabel }
+      : resolveTargetDateKeys(text, now, options.viewDateKeys);
+    const dateKeys = resolved.dateKeys ?? [];
+    const periodLabel = resolved.label;
 
     const { result, record } = await options.mcpClient.callTool("find_available_slots", {
       dateKeys,
       durationHours,
     });
     toolRecords.push(record);
-    const slots = (result.structuredContent?.slots as Array<{ date: string; start: number; end: number }> | undefined) ?? [];
+    const rawSlots = (result.structuredContent?.slots as Array<{ date: string; start: number; end: number }> | undefined) ?? [];
+    const periodMatch = text.match(/凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/)?.[0];
+    const periodBounds = periodMatch === "凌晨" ? { start: 0, end: 6 }
+      : (periodMatch === "清晨" || periodMatch === "早上" || periodMatch === "上午") ? { start: 6, end: 12 }
+      : periodMatch === "中午" ? { start: 11, end: 14 }
+      : periodMatch === "下午" ? { start: 12, end: 18 }
+      : periodMatch === "傍晚" ? { start: 17, end: 20 }
+      : (periodMatch === "晚上" || periodMatch === "晚間") ? { start: 18, end: 24 }
+      : null;
+    const slots = periodBounds
+      ? rawSlots
+        .map((s) => ({
+          date: s.date,
+          start: Math.max(s.start, periodBounds.start),
+          end: Math.min(s.end, periodBounds.end),
+        }))
+        .filter((s) => s.end - s.start >= durationHours)
+      : rawSlots;
 
     return {
       reply: formatReplyWithPersona(result.content[0]?.text ?? "", persona, { isError: slots.length === 0 }),

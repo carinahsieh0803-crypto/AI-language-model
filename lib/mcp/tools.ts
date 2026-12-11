@@ -398,7 +398,7 @@ export function createRiriMcpServer() {
       };
       const summary = events.length === 0
         ? "這個範圍內目前沒有任何行程。"
-        : `共有 ${events.length} 個行程：${events.slice(0, 8).map((e) => `${e.date} ${formatHour(e.start)}–${formatHour(e.end)}「${e.title}」`).join("、")}${events.length > 8 ? `…等 ${events.length} 筆` : ""}。`;
+        : `共有 ${events.length} 個行程：\n${events.slice(0, 8).map((e) => `• ${e.date} ${formatHour(e.start)}–${formatHour(e.end)}｜${e.title}`).join("\n")}${events.length > 8 ? `\n（另有 ${events.length - 8} 筆行程）` : ""}`;
 
       return okResult(summary, { events });
     },

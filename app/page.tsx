@@ -8,12 +8,18 @@ import { InProcessMcpTransport, McpClient } from "@/lib/mcp/client";
 import type { McpExecutionRecord } from "@/lib/mcp/types";
 import { runButlerWithMcp } from "@/lib/ai-butler-agent";
 import {
+  createDefaultPersonaStore,
   DEFAULT_AI_PERSONA,
-  loadAiPersona,
-  saveAiPersona,
+  DEFAULT_SAVED_PERSONA,
+  deleteSavedPersona,
+  loadPersonaStore,
+  savePersonaStore,
   TONE_LABELS,
+  upsertSavedPersona,
   type AiPersona,
+  type PersonaStore,
   type PersonaTone,
+  type SavedAiPersona,
 } from "@/lib/ai-persona";
 import { PLAN_MODE_LABELS, type PlanMode, type StudySession } from "@/lib/study-plan";
 import { PERIOD_GUIDE, planFromMessage } from "@/lib/ai-butler";
@@ -65,7 +71,7 @@ type GroupInfo = {
 };
 
 type Proposal = Omit<ScheduleItem, "id"> & { locked?: boolean };
-type ModalName = "event" | "category" | "group" | "join" | "persona" | null;
+type ModalName = "event" | "category" | "group" | "rename-group" | "join" | "persona" | null;
 type ButlerRequest = { text: string; rejected: { date: string; start: number; end: number }[] };
 type AvailabilityQuery = {
   dateKeys: string[];
@@ -326,11 +332,31 @@ export default function Home() {
   const [commonAvailabilityOpen, setCommonAvailabilityOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState("");
   const [planMode, setPlanMode] = useState<PlanMode>("chill");
-  const [persona, setPersona] = useState<AiPersona>(DEFAULT_AI_PERSONA);
+  const [personaStore, setPersonaStore] = useState<PersonaStore>(() => createDefaultPersonaStore());
+  const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
   const [personaDraft, setPersonaDraft] = useState<AiPersona>(DEFAULT_AI_PERSONA);
+  const [renameGroupName, setRenameGroupName] = useState("");
+  const persona = useMemo(
+    () => personaStore.personas.find((p) => p.id === personaStore.activeId) ?? personaStore.personas[0] ?? DEFAULT_AI_PERSONA,
+    [personaStore],
+  );
   const [mcpRecords, setMcpRecords] = useState<McpExecutionRecord[]>([]);
   const [mcpTraceOpen, setMcpTraceOpen] = useState(true);
   const [lockedIds, setLockedIds] = useState<string[]>([]);
+  const [quickForm, setQuickForm] = useState<"study" | "schedule" | "availability" | null>(null);
+  const [availScope, setAvailScope] = useState<
+    "this-week" | "next-week" | "today" | "tomorrow" | "this-month" | "next-month" | "this-year" | "next-year"
+  >("this-week");
+  const [availDuration, setAvailDuration] = useState(2);
+  const [availPeriod, setAvailPeriod] = useState("不限");
+  const [studySubject, setStudySubject] = useState("");
+  const [studyExamDate, setStudyExamDate] = useState("");
+  const [studyChapters, setStudyChapters] = useState("8");
+  const [studySessionHours, setStudySessionHours] = useState(2);
+  const [quickRows, setQuickRows] = useState<Array<{ title: string; date: string; period: string; duration: number }>>([
+    { title: "", date: "", period: "下午", duration: 2 },
+    { title: "", date: "", period: "晚上", duration: 1 },
+  ]);
   const confirmedProposalSignatures = useRef(new Set<string>());
 
   // 在同一個分頁貼上邀請連結時，只有 # 後面改變，需要重新載入才會處理
@@ -358,9 +384,16 @@ export default function Home() {
       setCurrentUserId(userId);
       setHiddenIds(readHiddenIds(userId));
       setLockedIds(readLockedIds(userId));
-      const loadedPersona = loadAiPersona(userId);
-      setPersona(loadedPersona);
-      setPersonaDraft(loadedPersona);
+      const loadedStore = loadPersonaStore(userId);
+      const activeLoaded = loadedStore.personas.find((p) => p.id === loadedStore.activeId) ?? DEFAULT_SAVED_PERSONA;
+      setPersonaStore(loadedStore);
+      setEditingPersonaId(activeLoaded.id);
+      setPersonaDraft({
+        name: activeLoaded.name,
+        tone: activeLoaded.tone,
+        catchphrase: activeLoaded.catchphrase,
+        strictness: activeLoaded.strictness,
+      });
       const history = readChatHistory(userId);
       setMessages((current) => current.length ? current : history);
       const savedName = authData.user.user_metadata?.full_name;
@@ -905,13 +938,12 @@ export default function Home() {
         isGroupQuery: av.isGroupQuery,
         periodLabel: av.periodLabel,
       });
+      const slotLines = av.slots.slice(0, 8).map((slot) => (
+        `• ${dateLabel(parseDateKey(slot.date))}（${weekdayLabel(parseDateKey(slot.date))}） ${formatTime(slot.start)} – ${formatTime(slot.end)}`
+      ));
       const replyText = av.slots.length === 0
         ? `${av.periodLabel}找不到至少 ${av.durationHours} 小時的${av.isGroupQuery ? "小組共同" : ""}空檔。`
-        : `${av.isGroupQuery ? `「${activeGroup?.name ?? ""}」你與已開啟分享的成員` : "你"}${av.periodLabel}至少 ${av.durationHours} 小時的空檔：${
-          av.slots.slice(0, 8).map((slot) => (
-            `${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
-          )).join("、")
-        }${av.slots.length > 8 ? `，另有 ${av.slots.length - 8} 個時段` : ""}。`;
+        : `${av.isGroupQuery ? `「${activeGroup?.name ?? ""}」你與已開啟分享的成員` : "你"}${av.periodLabel}至少 ${av.durationHours} 小時的空檔：\n${slotLines.join("\n")}${av.slots.length > 8 ? `\n（另有 ${av.slots.length - 8} 個時段）` : ""}`;
       setMessages((current) =>
         appendUserMessage ? [...current, userText, replyText] : [...current, replyText],
       );
@@ -925,6 +957,127 @@ export default function Home() {
       setLastRequest({ text: userText, rejected: [] });
       setProposal(toProposals(output.proposals));
     }
+  }
+
+  function openQuickStudyForm() {
+    const defaultExam = shiftCalendarDate(parseDateKey(todayKey), "week", 1);
+    setStudySubject("");
+    setStudyExamDate(getDateKey(defaultExam));
+    setStudyChapters("8");
+    setStudySessionHours(2);
+    setQuickForm("study");
+  }
+
+  function openQuickScheduleForm() {
+    const tomorrow = new Date(parseDateKey(todayKey));
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const tomorrowKey = getDateKey(tomorrow);
+    setQuickRows([
+      { title: "", date: tomorrowKey, period: "下午", duration: 2 },
+      { title: "", date: tomorrowKey, period: "晚上", duration: 1 },
+    ]);
+    setQuickForm("schedule");
+  }
+
+  function openQuickAvailabilityForm() {
+    setAvailScope("this-week");
+    setAvailDuration(2);
+    setAvailPeriod("不限");
+    setQuickForm("availability");
+  }
+
+  async function submitQuickAvailabilityForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const scopeLabels: Record<typeof availScope, string> = {
+      "this-week": "這週",
+      "next-week": "下週",
+      today: "今天",
+      tomorrow: "明天",
+      "this-month": "本月",
+      "next-month": "下個月",
+      "this-year": "今年",
+      "next-year": "明年",
+    };
+    const scopeLabel = scopeLabels[availScope];
+    const periodText = availPeriod === "不限" ? "" : availPeriod;
+    const prompt = `${scopeLabel}${periodText}什麼時候有 ${availDuration} 小時空檔？`;
+    setQuickForm(null);
+    await submitPromptText(prompt);
+  }
+
+  async function submitQuickStudyForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const subject = studySubject.trim();
+    if (!subject) { showToast("請填寫考試科目名稱"); return; }
+    if (!studyExamDate) { showToast("請選擇考試日期"); return; }
+    const rawChapters = studyChapters.trim();
+    const isCount = /^\d+$/.test(rawChapters);
+    const topics = isCount ? [] : rawChapters.split(/[、,，\n]+/).map((s) => s.trim()).filter(Boolean);
+    const chapterCount = isCount ? Number(rawChapters) : undefined;
+    if (!chapterCount && topics.length === 0) { showToast("請填寫章節數或主題"); return; }
+
+    const isGroupMode = mode === "group";
+    const mcpServer = createRiriMcpServer();
+    const mcpClient = new McpClient(
+      new InProcessMcpTransport(mcpServer, () => ({
+        now: new Date(),
+        viewDateKeys: weekDates.map(getDateKey),
+        categoryNames: categories.map((item) => item.name),
+        events: userItems,
+        busyFor: (dateKey) => (
+          isGroupMode
+            ? getGroupBusyRanges(dateKey, activeGroup)
+            : [calendarItems
+              .filter((item) => item.date === dateKey && !item.masked)
+              .map(({ start, end }) => ({ start, end }))]
+        ),
+      })),
+    );
+
+    await mcpClient.listTools();
+    const { result, record } = await mcpClient.callTool("create_study_plan", {
+      subject,
+      examDateKey: studyExamDate,
+      topics,
+      chapterCount,
+      mode: planMode,
+      sessionHours: studySessionHours,
+    });
+    setMcpRecords((current) => [record, ...current].slice(0, 12));
+
+    const summaryText = `安排「${subject}」讀書計畫（${studyExamDate} 考，${isCount ? `共 ${chapterCount} 章` : topics.join("、")}，${PLAN_MODE_LABELS[planMode]}）`;
+    if (result.isError) {
+      setMessages((current) => [...current, summaryText, result.content[0]?.text ?? "無法產生讀書計畫"]);
+      return;
+    }
+
+    const sessions = (result.structuredContent?.sessions as StudySession[] | undefined) ?? [];
+    setQuickForm(null);
+    setMessages((current) => [...current, summaryText, `${result.content[0]?.text ?? ""} 請確認下方排程提案，確認後才會寫入行事曆並鎖定。`]);
+    setProposal(toProposals(sessions.map((s) => ({
+      title: s.title,
+      category: s.category,
+      date: s.dateKey,
+      start: s.start,
+      end: s.end,
+      locked: true,
+    }))));
+  }
+
+  async function submitQuickScheduleForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const filled = quickRows.filter((row) => row.title.trim());
+    if (filled.length === 0) { showToast("請至少填寫一項要安排的事情"); return; }
+
+    const promptSegments = filled.map((row) => {
+      const d = parseDateKey(row.date || todayKey);
+      const datePart = `${d.getMonth() + 1}/${d.getDate()}`;
+      const periodPart = row.period === "不限" ? "" : row.period;
+      return `${datePart} ${periodPart}排 ${row.duration} 小時 ${row.title.trim()}`.replace(/\s+/g, " ");
+    });
+    const combinedPrompt = promptSegments.join("，");
+    setQuickForm(null);
+    await submitPromptText(combinedPrompt);
   }
 
   async function submitPromptText(rawText: string) {
@@ -1249,13 +1402,73 @@ export default function Home() {
     setLastAvailabilityQuery(null);
   }
 
+  function selectPersona(personaId: string) {
+    const next = savePersonaStore(currentUserId, { ...personaStore, activeId: personaId });
+    setPersonaStore(next);
+    const chosen = next.personas.find((p) => p.id === personaId);
+    if (chosen) {
+      showToast(`已切換人設為「${chosen.name}」`);
+    }
+  }
+
+  function startNewPersonaDraft() {
+    setEditingPersonaId(null);
+    setPersonaDraft({ name: "", tone: "warm", catchphrase: "", strictness: 3, description: "" });
+  }
+
+  function editSavedPersona(target: SavedAiPersona) {
+    setEditingPersonaId(target.id);
+    setPersonaDraft({
+      name: target.name,
+      tone: target.tone,
+      catchphrase: target.catchphrase,
+      strictness: target.strictness,
+      description: target.description ?? "",
+    });
+  }
+
   function savePersonaSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const saved = saveAiPersona(currentUserId, personaDraft);
-    setPersona(saved);
-    setPersonaDraft(saved);
+    const { store: nextStore, saved } = upsertSavedPersona(personaStore, personaDraft, editingPersonaId);
+    const persisted = savePersonaStore(currentUserId, nextStore);
+    setPersonaStore(persisted);
+    setEditingPersonaId(saved.id);
     setModal(null);
-    showToast(`已更新「${saved.name}」的人設`);
+    showToast(`已儲存並切換為「${saved.name}」`);
+  }
+
+  function removePersona(personaId: string) {
+    const target = personaStore.personas.find((p) => p.id === personaId);
+    if (!target || target.isDefault) return;
+    if (!window.confirm(`確定要刪除人設「${target.name}」嗎？\n與這個人設的所有聊天紀錄都會完整保留。`)) return;
+    const nextStore = savePersonaStore(currentUserId, deleteSavedPersona(personaStore, personaId));
+    setPersonaStore(nextStore);
+    if (editingPersonaId === personaId) {
+      startNewPersonaDraft();
+    }
+    showToast(`已刪除人設「${target.name}」，聊天紀錄已保留`);
+  }
+
+  async function renameActiveGroup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeGroup) return;
+    const validation = validateGroupName(renameGroupName);
+    if (!validation.valid) {
+      showToast(validation.message);
+      return;
+    }
+    const { data, error } = await supabase
+      .from("groups")
+      .update({ name: validation.name })
+      .eq("id", activeGroup.id)
+      .select("id, name");
+    if (error || !data?.length) {
+      showToast(`修改組名失敗：${error?.message ?? "只有小組建立者可以修改組名"}`);
+      return;
+    }
+    setGroups((current) => current.map((g) => (g.id === activeGroup.id ? { ...g, name: validation.name } : g)));
+    setModal(null);
+    showToast(`小組名稱已更新為「${validation.name}」`);
   }
 
   async function chooseMyColor(color: string) {
@@ -1387,6 +1600,7 @@ export default function Home() {
               <p>{mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
             </div>
             <div className="heading-buttons">
+              {mode === "group" && activeGroup && <button type="button" className="button secondary" onClick={() => { setRenameGroupName(activeGroup.name); setModal("rename-group"); }}>修改組名</button>}
               {mode === "group" && activeGroup && <DeleteGroupButton key={activeGroup.id} groupId={activeGroup.id} groupName={activeGroup.name} />}
               {mode === "group" && activeGroup && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />複製邀請連結</button>}
               {(mode === "personal" || (mode === "group" && activeGroup)) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />新增行程</button>}
@@ -1612,27 +1826,32 @@ export default function Home() {
       {assistantOpen ? (
         <aside className="assistant-panel">
           <div className="assistant-head">
-            <div className="assistant-title"><span className="assistant-mark"><Icon name="sparkles" size={19} /></span><div><strong>{persona.name}</strong><small>{TONE_LABELS[persona.tone]}・嚴格 {persona.strictness}/5</small></div></div>
-            <button type="button" className="button secondary" style={{ marginLeft: "auto", marginRight: 6 }} onClick={() => { setPersonaDraft(persona); setModal("persona"); }}>人設</button>
-            {messages.length > 0 && <button type="button" className="button secondary" style={{ marginRight: 6 }} onClick={clearChat}>清除</button>}
-            <button className="icon-button subtle" onClick={() => setAssistantOpen(false)} aria-label="關閉 AI 管家"><Icon name="close" size={18} /></button>
+            <div className="assistant-title" style={{ minWidth: 0 }}>
+              <span className="assistant-mark" style={{ flexShrink: 0 }}><Icon name="sparkles" size={19} /></span>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{persona.name}</strong>
+                <small style={{ whiteSpace: "nowrap" }}>{TONE_LABELS[persona.tone]}・嚴格 {persona.strictness}/5</small>
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={() => { startNewPersonaDraft(); setModal("persona"); }}>人設</button>
+              {messages.length > 0 && <button type="button" className="button secondary" style={{ whiteSpace: "nowrap", padding: "6px 10px" }} onClick={clearChat}>清除</button>}
+              <button className="icon-button subtle" onClick={() => setAssistantOpen(false)} aria-label="關閉 AI 管家"><Icon name="close" size={18} /></button>
+            </div>
           </div>
-          <div className="assistant-mode-bar" role="group" aria-label="讀書排程模式">
-            {(["chill", "parent"] as PlanMode[]).map((modeKey) => (
-              <button
-                key={modeKey}
-                type="button"
-                className={`mode-pill ${planMode === modeKey ? "active" : ""}`}
-                onClick={() => setPlanMode(modeKey)}
-              >
-                {PLAN_MODE_LABELS[modeKey]}
-              </button>
-            ))}
+          <div className="assistant-mode-bar" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <span style={{ fontSize: 11, fontWeight: 650, color: "var(--accent, #5b47c2)" }}>
+              目前人設：{persona.name}
+            </span>
+            <button type="button" className="button secondary" style={{ height: 24, padding: "0 8px", fontSize: 10, whiteSpace: "nowrap" }} onClick={() => { startNewPersonaDraft(); setModal("persona"); }}>
+              切換 / 管理
+            </button>
           </div>
           <div className="assistant-content">
             <div className="assistant-welcome">
               <div className="welcome-sparkle"><Icon name="sparkles" size={21} /></div>
               <h2>嗨，{profileName}！<br />我是{persona.name}，想安排什麼？</h2>
+              <p><strong>今天日期：</strong>{dateLabel(parseDateKey(todayKey))}（{weekdayLabel(parseDateKey(todayKey))}），說「下週幾要做什麼」或「下週幾有空嗎？」都會自動換算。</p>
               <p>支援 MCP 工具排程與考試倒數讀書計畫（{PLAN_MODE_LABELS[planMode]}），確認後才會寫入行事曆並鎖定讀書時段。</p>
               <p><strong>時段怎麼算：</strong>{PERIOD_GUIDE}。沒指定時段時，優先排 08:00 以後。</p>
             </div>
@@ -1641,7 +1860,13 @@ export default function Home() {
               open={mcpTraceOpen}
               onToggle={() => setMcpTraceOpen((open) => !open)}
             />
-            {messages.map((message, index) => <div className={index % 2 === 0 ? "chat-user" : "chat-assistant"} key={`${index}-${message}`}>{message}</div>)}
+            {messages.map((message, index) => (
+              <div className={index % 2 === 0 ? "chat-user" : "chat-assistant"} key={`${index}-${message}`}>
+                {message.split("\n").map((line, lineIndex) => (
+                  <div key={lineIndex}>{line || "\u00A0"}</div>
+                ))}
+              </div>
+            ))}
             {proposal && (
               <div className="proposal-card">
                 <div className="proposal-heading"><span><Icon name="sparkles" size={16} />排程提案</span><button onClick={() => setProposal(null)} aria-label="取消提案"><Icon name="close" size={15} /></button></div>
@@ -1693,22 +1918,122 @@ export default function Home() {
               </div>
             )}
             <div ref={chatEndRef} />
+            {quickForm === "study" && (
+              <form className="proposal-card" onSubmit={submitQuickStudyForm}>
+                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />考試倒數讀書計畫</span><button type="button" onClick={() => setQuickForm(null)} aria-label="關閉表單"><Icon name="close" size={15} /></button></div>
+                <div className="proposal-row">
+                  <div style={{ width: "100%", display: "grid", gap: 6 }}>
+                    <input aria-label="科目名稱" className="proposal-input" value={studySubject} onChange={(e) => setStudySubject(e.target.value)} placeholder="考試科目，例如：作業系統" autoFocus />
+                    <div className="proposal-fields">
+                      <input aria-label="考試日期" className="proposal-input" type="date" min={todayKey} value={studyExamDate} onChange={(e) => setStudyExamDate(e.target.value)} />
+                      <input aria-label="章節數或主題" className="proposal-input" value={studyChapters} onChange={(e) => setStudyChapters(e.target.value)} placeholder="章節數(如 8)或主題" />
+                    </div>
+                    <div className="proposal-fields">
+                      <select aria-label="每次時數" className="proposal-input" value={studySessionHours} onChange={(e) => setStudySessionHours(Number(e.target.value))}>
+                        <option value={1}>每次 1 小時</option>
+                        <option value={1.5}>每次 1.5 小時</option>
+                        <option value={2}>每次 2 小時</option>
+                        <option value={3}>每次 3 小時</option>
+                      </select>
+                      <select aria-label="排程模式" className="proposal-input" value={planMode} onChange={(e) => setPlanMode(e.target.value as PlanMode)}>
+                        <option value="chill">爽爽模式</option>
+                        <option value="parent">爸媽模式</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <div className="proposal-actions">
+                  <button type="button" className="proposal-cancel" onClick={() => setQuickForm(null)}>取消</button>
+                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />產生讀書計畫</button>
+                </div>
+              </form>
+            )}
+            {quickForm === "schedule" && (
+              <form className="proposal-card" onSubmit={submitQuickScheduleForm}>
+                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />快速排程</span><button type="button" onClick={() => setQuickForm(null)} aria-label="關閉"><Icon name="close" size={15} /></button></div>
+                <p className="proposal-note">填寫你要安排的事項，系統會透過 MCP 自動找空檔</p>
+                {quickRows.map((row, idx) => (
+                  <div className="proposal-row" key={idx}>
+                    <div style={{ width: "100%", display: "grid", gap: 5 }}>
+                      <div style={{ display: "flex", gap: 4 }}>
+                        <input aria-label={`事項 ${idx + 1}`} className="proposal-input" value={row.title} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, title: e.target.value } : r))} placeholder={idx === 0 ? "要做的事（例如：英文單字、寫報告）" : "其他事項（選填，例如：慢跑、看電影）"} />
+                        {quickRows.length > 1 && <button type="button" className="icon-button subtle" aria-label="移除此列" onClick={() => setQuickRows((prev) => prev.filter((_, i) => i !== idx))}><Icon name="close" size={13} /></button>}
+                      </div>
+                      <div className="proposal-fields">
+                        <input aria-label="日期" className="proposal-input" type="date" min={todayKey} value={row.date} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, date: e.target.value } : r))} />
+                        <select aria-label="時段" className="proposal-input" value={row.period} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, period: e.target.value } : r))}>
+                          <option value="上午">上午</option>
+                          <option value="下午">下午</option>
+                          <option value="晚上">晚上</option>
+                          <option value="不限">不限</option>
+                        </select>
+                        <select aria-label="時數" className="proposal-input" value={row.duration} onChange={(e) => setQuickRows((prev) => prev.map((r, i) => i === idx ? { ...r, duration: Number(e.target.value) } : r))}>
+                          <option value={0.5}>0.5 小時</option>
+                          <option value={1}>1 小時</option>
+                          <option value={1.5}>1.5 小時</option>
+                          <option value={2}>2 小時</option>
+                          <option value={3}>3 小時</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                <div className="proposal-actions">
+                  <button type="button" className="proposal-cancel" onClick={() => setQuickRows((prev) => [...prev, { title: "", date: prev[0]?.date || todayKey, period: "下午", duration: 1 }])}>＋ 新增一列</button>
+                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />產生排程提案</button>
+                </div>
+              </form>
+            )}
+            {quickForm === "availability" && (
+              <form className="proposal-card" onSubmit={submitQuickAvailabilityForm}>
+                <div className="proposal-heading"><span><Icon name="sparkles" size={16} />查詢可用空檔</span><button type="button" onClick={() => setQuickForm(null)} aria-label="關閉"><Icon name="close" size={15} /></button></div>
+                <div className="proposal-row">
+                  <div style={{ width: "100%", display: "grid", gap: 6 }}>
+                    <div className="proposal-fields">
+                      <select aria-label="查詢日期範圍" className="proposal-input" value={availScope} onChange={(e) => setAvailScope(e.target.value as typeof availScope)}>
+                        <option value="today">今天</option>
+                        <option value="tomorrow">明天</option>
+                        <option value="this-week">本週</option>
+                        <option value="next-week">下週</option>
+                        <option value="this-month">本月</option>
+                        <option value="next-month">下個月</option>
+                        <option value="this-year">今年</option>
+                        <option value="next-year">明年</option>
+                      </select>
+                      <select aria-label="時段偏好" className="proposal-input" value={availPeriod} onChange={(e) => setAvailPeriod(e.target.value)}>
+                        <option value="不限">全天時段</option>
+                        <option value="上午">上午</option>
+                        <option value="下午">下午</option>
+                        <option value="晚上">晚上</option>
+                      </select>
+                      <select aria-label="需要時數" className="proposal-input" value={availDuration} onChange={(e) => setAvailDuration(Number(e.target.value))}>
+                        <option value={0.5}>0.5 小時</option>
+                        <option value={1}>1 小時</option>
+                        <option value={1.5}>1.5 小時</option>
+                        <option value={2}>2 小時</option>
+                        <option value={3}>3 小時</option>
+                        <option value={4}>4 小時</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <div className="proposal-actions">
+                  <button type="button" className="proposal-cancel" onClick={() => setQuickForm(null)}>取消</button>
+                  <button type="submit" className="proposal-confirm"><Icon name="check" size={15} />查詢空檔</button>
+                </div>
+              </form>
+            )}
             <div className="suggestions">
-              <span>試試這樣問</span>
-              <button type="button" onClick={() => void submitPromptText("我 12/18 要考作業系統，總共有 8 章，幫我安排讀書計畫。")}>12/18 考作業系統（8 章讀書計畫） <Icon name="arrow" size={14} /></button>
-              <button type="button" onClick={() => void submitPromptText("幫我下週三下午排 2 小時複習微積分，晚上排 1 小時打電動")}>安排本週學習與休息 <Icon name="arrow" size={14} /></button>
-              <button type="button" onClick={() => void submitPromptText("幫我找一個下週三下午的時間，安排兩小時讀書")}>幫我找一段讀書時間 <Icon name="arrow" size={14} /></button>
+              <span>快速開始</span>
+              <button type="button" onClick={openQuickStudyForm}>考試倒數讀書計畫 <Icon name="arrow" size={14} /></button>
+              <button type="button" onClick={openQuickScheduleForm}>安排學習與休息 <Icon name="arrow" size={14} /></button>
+              <button type="button" onClick={openQuickAvailabilityForm}>查詢本週可用空檔 <Icon name="arrow" size={14} /></button>
             </div>
           </div>
           <form className="assistant-input-area" onSubmit={sendMessage}>
             <label className="sr-only" htmlFor="assistant-prompt">輸入排程需求</label>
-            <textarea id="assistant-prompt" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="輸入你想安排的事情…" rows={2} onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }} />
-            <div className="input-bottom"><span>Shift + Enter 換行</span><button type="submit" disabled={!draft.trim()} aria-label="送出訊息"><Icon name="arrow" size={17} /></button></div>
+            <textarea id="assistant-prompt" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="輸入你想安排的事情…" rows={2} />
+            <div className="input-bottom"><span>Enter 換行・點擊右側箭頭送出</span><button type="submit" disabled={!draft.trim()} aria-label="送出訊息"><Icon name="arrow" size={17} /></button></div>
           </form>
           <div className="assistant-disclaimer">AI 提案僅供參考，確認後才會加入行事曆</div>
         </aside>
@@ -1720,7 +2045,7 @@ export default function Home() {
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div className="modal-header">
-              <div><div className="modal-eyebrow">{modal === "event" ? "留一段時間給自己" : modal === "category" ? "整理你的生活節奏" : modal === "persona" ? "打造專屬時間夥伴" : "把朋友聚在一起"}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? "編輯行程" : "新增行程") : modal === "category" ? (editingCategoryId ? "編輯類別" : "新增類別") : modal === "persona" ? "自訂 AI 管家人設" : modal === "join" ? "加入小組" : "建立小組"}</h2></div>
+              <div><div className="modal-eyebrow">{modal === "event" ? "留一段時間給自己" : modal === "category" ? "整理你的生活節奏" : modal === "persona" ? "打造專屬時間夥伴" : modal === "rename-group" ? "管理小組資訊" : "把朋友聚在一起"}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? "編輯行程" : "新增行程") : modal === "category" ? (editingCategoryId ? "編輯類別" : "新增類別") : modal === "persona" ? "管理與自訂 AI 人設" : modal === "rename-group" ? "修改小組名稱" : modal === "join" ? "加入小組" : "建立小組"}</h2></div>
               <button className="icon-button subtle" onClick={() => setModal(null)} aria-label="關閉"><Icon name="close" /></button>
             </div>
             {modal === "event" && (
@@ -1766,20 +2091,108 @@ export default function Home() {
               </form>
             )}
             {modal === "persona" && (
-              <form className="modal-form" onSubmit={savePersonaSettings}>
-                <label>管家名稱<input autoFocus value={personaDraft.name} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, name: event.target.value }))} placeholder="例如：日日管家" /></label>
-                <label>語氣風格
-                  <select value={personaDraft.tone} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, tone: event.target.value as PersonaTone }))}>
-                    {(Object.keys(TONE_LABELS) as PersonaTone[]).map((toneKey) => (
-                      <option key={toneKey} value={toneKey}>{TONE_LABELS[toneKey]}</option>
+              <div className="modal-form" style={{ gap: 14 }}>
+                <form className="modal-form" onSubmit={savePersonaSettings}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <strong style={{ fontSize: 13 }}>{editingPersonaId ? "編輯人設" : "1. 建立新人設"}</strong>
+                    {editingPersonaId && (
+                      <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={startNewPersonaDraft}>
+                        改為新增人設
+                      </button>
+                    )}
+                  </div>
+                  <label>
+                    先幫他取名字
+                    <input autoFocus value={personaDraft.name} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, name: event.target.value }))} placeholder="例如：猴子管家、學霸夥伴" />
+                  </label>
+                  <label>
+                    寫下他的人設（可自訂或點下方選項）
+                    <textarea
+                      rows={2}
+                      value={personaDraft.description ?? ""}
+                      onChange={(event) => setPersonaDraft((prev) => ({ ...prev, description: event.target.value }))}
+                      placeholder="例如：講話像活潑的朋友，會一直提醒我不要拖延，但也會鼓勵我！"
+                      style={{ width: "100%", padding: 8, borderRadius: 8, border: "1px solid var(--border)", fontSize: 12 }}
+                    />
+                  </label>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {[
+                      { label: "溫柔鼓勵", tone: "warm" as PersonaTone, strictness: 2 as const, desc: "語氣溫柔體貼，會在忙碌時給予鼓勵與貼心提醒。", catchphrase: "慢慢來沒關係，我們一起完成！" },
+                      { label: "元氣夥伴", tone: "energetic" as PersonaTone, strictness: 3 as const, desc: "充滿活力又像朋友一樣，陪你一起衝刺進度。", catchphrase: "衝啊！今天也要元氣滿滿！" },
+                      { label: "冷靜秘書", tone: "professional" as PersonaTone, strictness: 3 as const, desc: "條理分明、精準有效率，專注於時間最佳配置。", catchphrase: "已為您完成排程規劃。" },
+                      { label: "嚴格督導", tone: "strict" as PersonaTone, strictness: 5 as const, desc: "絕不允許拖延，嚴格把關每一段讀書與工作進度。", catchphrase: "專心做事，不准偷懶！" },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className="button secondary"
+                        style={{ padding: "4px 9px", fontSize: 10 }}
+                        onClick={() => setPersonaDraft((prev) => ({
+                          ...prev,
+                          tone: preset.tone,
+                          strictness: preset.strictness,
+                          description: preset.desc,
+                          catchphrase: prev.catchphrase || preset.catchphrase,
+                        }))}
+                      >
+                        {preset.label}
+                      </button>
                     ))}
-                  </select>
-                </label>
-                <label>口頭禪<input value={personaDraft.catchphrase} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, catchphrase: event.target.value }))} placeholder="例如：日日進步一點點！" /></label>
-                <label>嚴格程度（{personaDraft.strictness} / 5）
-                  <input type="range" min={1} max={5} value={personaDraft.strictness} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, strictness: Number(event.target.value) as 1 | 2 | 3 | 4 | 5 }))} />
-                </label>
-                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存人設</button></div>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <label>語氣
+                      <select value={personaDraft.tone} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, tone: event.target.value as PersonaTone }))}>
+                        {(Object.keys(TONE_LABELS) as PersonaTone[]).map((toneKey) => (
+                          <option key={toneKey} value={toneKey}>{TONE_LABELS[toneKey]}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>口頭禪
+                      <input value={personaDraft.catchphrase} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, catchphrase: event.target.value }))} placeholder="選填" />
+                    </label>
+                  </div>
+                  <label>嚴格程度（{personaDraft.strictness} / 5）
+                    <input type="range" min={1} max={5} value={personaDraft.strictness} onChange={(event) => setPersonaDraft((prev) => ({ ...prev, strictness: Number(event.target.value) as 1 | 2 | 3 | 4 | 5 }))} />
+                  </label>
+                  <div className="modal-actions">
+                    <button type="submit" className="button primary">{editingPersonaId ? "確認更新" : "確認新增"}</button>
+                  </div>
+                </form>
+
+                <div style={{ display: "grid", gap: 8, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+                  <strong style={{ fontSize: 13 }}>2. 選擇人設（先前自訂與系統原本人設）</strong>
+                  <div style={{ display: "grid", gap: 6, maxHeight: 165, overflowY: "auto" }}>
+                    {personaStore.personas.map((item) => {
+                      const isActive = item.id === personaStore.activeId;
+                      return (
+                        <div key={item.id} className={`persona-list-item ${isActive ? "is-active" : ""}`}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <strong style={{ fontSize: 12 }}>{item.name}</strong>
+                              {item.isDefault && <span style={{ fontSize: 9, color: "#888895" }}>系統預設</span>}
+                              {isActive && <span className="persona-active-badge">使用中</span>}
+                            </div>
+                            <small style={{ color: "#7e808d", fontSize: 10 }}>
+                              {TONE_LABELS[item.tone]}・嚴格 {item.strictness}/5{item.description ? `・${item.description}` : ""}
+                            </small>
+                          </div>
+                          <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                            {!isActive && <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => selectPersona(item.id)}>選擇</button>}
+                            <button type="button" className="button secondary" style={{ padding: "3px 8px", fontSize: 10 }} onClick={() => editSavedPersona(item)}>編輯</button>
+                            {!item.isDefault && <button type="button" className="button secondary danger" style={{ padding: "3px 8px", fontSize: 10, marginRight: 0 }} onClick={() => removePersona(item.id)}>刪除</button>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <small style={{ color: "#888895", fontSize: 10 }}>刪除人設後，與該人設的所有聊天紀錄仍會完整保留。</small>
+                </div>
+              </div>
+            )}
+            {modal === "rename-group" && activeGroup && (
+              <form className="modal-form" onSubmit={renameActiveGroup}>
+                <label>新的小組名稱<input autoFocus value={renameGroupName} onChange={(event) => setRenameGroupName(event.target.value)} placeholder="輸入新的小組名稱" maxLength={MAX_GROUP_NAME_LENGTH} /><small>最多 {MAX_GROUP_NAME_LENGTH} 個字</small></label>
+                <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存名稱</button></div>
               </form>
             )}
             {modal === "group" && (

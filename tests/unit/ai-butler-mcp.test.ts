@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseStudyPlanInstruction, runButlerWithMcp } from "../../lib/ai-butler-agent";
-import { formatReplyWithPersona, normalizePersona, type AiPersona } from "../../lib/ai-persona";
+import {
+  createDefaultPersonaStore,
+  deleteSavedPersona,
+  formatReplyWithPersona,
+  normalizePersona,
+  upsertSavedPersona,
+  type AiPersona,
+} from "../../lib/ai-persona";
 import { InProcessMcpTransport, McpClient } from "../../lib/mcp/client";
 import { createRiriMcpServer } from "../../lib/mcp/tools";
 import type { StudySession } from "../../lib/study-plan";
@@ -216,6 +223,16 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     const todayDate = await runButlerWithMcp({ text: "今天幾月幾號？", mcpClient: client, now: fridayNow });
     expect(todayDate.toolRecords[0].toolName).toBe("get_current_date");
     expect(todayDate.reply).toContain("12");
+
+    // 6. 特定星期查詢空檔與行程（以 2026-12-11 週五為基準，下週三為 2026-12-16）
+    const nextWedAvail = await runButlerWithMcp({ text: "下週三有空嗎？", mcpClient: client, now: fridayNow });
+    expect(nextWedAvail.toolRecords[0].toolName).toBe("find_available_slots");
+    expect(nextWedAvail.availabilityResult?.dateKeys).toEqual(["2026-12-16"]);
+    expect(nextWedAvail.availabilityResult?.slots.length).toBeGreaterThan(0);
+
+    const nextWedTodo = await runButlerWithMcp({ text: "下週三要幹嘛？", mcpClient: client, now: fridayNow });
+    expect(nextWedTodo.toolRecords[0].toolName).toBe("list_events");
+    expect(nextWedTodo.reply).toContain("作業系統：第 1 章");
   });
 
   it("normalizes and formats replies according to custom AI persona", () => {
@@ -229,5 +246,28 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     expect(formatted).toContain("[嚴師管家 督導]");
     expect(formatted).toContain("請務必按時完成，不要拖延。");
     expect(formatted).toContain("不准偷懶。");
+  });
+
+  it("retains saved personas, switches active persona, and deletes custom personas safely", () => {
+    const initial = createDefaultPersonaStore();
+    expect(initial.personas).toHaveLength(1);
+    expect(initial.activeId).toBe("default-riri");
+
+    const added = upsertSavedPersona(initial, {
+      name: "學霸夥伴",
+      tone: "energetic",
+      catchphrase: "衝刺吧！",
+      strictness: 4,
+    });
+    expect(added.store.personas).toHaveLength(2);
+    expect(added.store.activeId).toBe(added.saved.id);
+
+    const afterDelete = deleteSavedPersona(added.store, added.saved.id);
+    expect(afterDelete.personas).toHaveLength(1);
+    expect(afterDelete.activeId).toBe("default-riri");
+
+    // 預設人設不可刪除
+    const keepDefault = deleteSavedPersona(afterDelete, "default-riri");
+    expect(keepDefault.personas).toHaveLength(1);
   });
 });
