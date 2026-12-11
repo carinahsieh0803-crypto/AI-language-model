@@ -5,6 +5,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { createClient } from "../../lib/supabase/client";
 import { rememberInviteFromUrl } from "../../lib/invite";
 import { ThemeToggle } from "../../components/common/theme-toggle";
+import { getLang, translate, useLanguage, type TranslationKey } from "../../lib/i18n";
 
 type AuthMode = "login" | "register";
 type FieldErrors = {
@@ -19,6 +20,9 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [notice, setNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { lang, setLang, t } = useLanguage();
+  // 送出表單是非同步流程，這裡永遠取得「當下」的語言
+  const tn = (key: TranslationKey, params?: Record<string, string | number>) => translate(getLang(), key, params);
 
   // 從邀請連結被導到登入頁時，先記住邀請碼
   useEffect(() => { rememberInviteFromUrl(); }, []);
@@ -35,25 +39,25 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
     const nextErrors: FieldErrors = {};
 
     if (isRegister && !fullName) {
-      nextErrors.fullName = "請輸入姓名。";
+      nextErrors.fullName = tn("auth.errName");
     }
 
     if (!email) {
-      nextErrors.email = "請輸入電子郵件。";
+      nextErrors.email = tn("auth.errEmail");
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      nextErrors.email = "請輸入有效的電子郵件格式。";
+      nextErrors.email = tn("auth.errEmailFormat");
     }
 
     if (!password) {
-      nextErrors.password = "請輸入密碼。";
+      nextErrors.password = tn("auth.errPassword");
     } else if (isRegister && password.length < 8) {
-      nextErrors.password = "密碼至少需要 8 個字元。";
+      nextErrors.password = tn("auth.errPasswordLen");
     }
 
     if (isRegister && !confirmPassword) {
-      nextErrors.confirmPassword = "請再次輸入密碼。";
+      nextErrors.confirmPassword = tn("auth.errConfirm");
     } else if (isRegister && password !== confirmPassword) {
-      nextErrors.confirmPassword = "兩次輸入的密碼不一致。";
+      nextErrors.confirmPassword = tn("auth.errMismatch");
     }
 
     setErrors(nextErrors);
@@ -69,13 +73,13 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
           options: { data: { full_name: fullName } },
         });
         if (error) {
-          setNotice(error.message.includes("already registered") ? "這個電子郵件已經註冊過了。" : `註冊失敗：${error.message}`);
+          setNotice(error.message.includes("already registered") ? tn("auth.emailTaken") : tn("auth.registerFail", { msg: error.message }));
           return;
         }
         // 註冊成功後清除目前瀏覽器的登入狀態，讓使用者回到登入頁自行登入。
         const { error: signOutError } = await supabase.auth.signOut({ scope: "local" });
         if (signOutError) {
-          setNotice(`帳號已建立，但登出失敗：${signOutError.message}。請先登出後再登入。`);
+          setNotice(tn("auth.signOutFail", { msg: signOutError.message }));
           return;
         }
         window.location.assign("/login?registered=1");
@@ -85,18 +89,18 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
       const { error } = await createClient().auth.signInWithPassword({ email, password });
       if (error) {
         if (error.code === "email_not_confirmed") {
-          setNotice("此電子郵件尚未完成驗證，請先至信箱點擊驗證連結。");
+          setNotice(tn("auth.notConfirmed"));
         } else if (error.code === "invalid_credentials") {
-          setNotice("帳號或密碼錯誤，請重新確認後再試。");
+          setNotice(tn("auth.badCredentials"));
         } else {
-          setNotice("登入服務目前無法使用，請稍後再試。");
+          setNotice(tn("auth.unavailable"));
         }
         return;
       }
 
       window.location.assign(new URL("/", window.location.href));
     } catch {
-      setNotice("登入服務目前無法使用，請稍後再試。");
+      setNotice(tn("auth.unavailable"));
     } finally {
       setIsSubmitting(false);
     }
@@ -104,30 +108,41 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
 
   return (
     <main className="auth-page">
+      <div className="lang-switch auth-lang-switch" role="group" aria-label={t("lang.switch")}>
+        <button type="button" lang="zh-Hant" aria-pressed={lang === "zh"} className={lang === "zh" ? "is-selected" : ""} onClick={() => setLang("zh")}>中文</button>
+        <button type="button" lang="en" aria-pressed={lang === "en"} className={lang === "en" ? "is-selected" : ""} onClick={() => setLang("en")}>EN</button>
+      </div>
       <ThemeToggle />
       <section className="auth-card" aria-labelledby="auth-title">
-        <Link className="auth-brand" href="/" aria-label="日日示範行事曆">
-          <span className="auth-brand-mark" aria-hidden="true">日</span>
-          <span>日日<span className="heading-period">.</span></span>
+        <Link className="auth-brand" href="/" aria-label={t("brand.home")}>
+          <span className="auth-brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M6 21V10a6 6 0 0 1 12 0v11" /><path d="M3.5 21h17" /><path d="M12 4.2v1.6M9.2 14h.01M12 8.5l.6 1.2 1.3.2-.95.9.25 1.3L12 11.5l-1.2.6.25-1.3-.95-.9 1.3-.2.6-1.2Z" />
+            </svg>
+          </span>
+          <span className="brand-text">
+            <span className="brand-name"><em>Room of</em>Requirement</span>
+            <small className="brand-sub">{t("brand.sub")}</small>
+          </span>
         </Link>
 
-        <p className="auth-eyebrow">把時間留給重要的事</p>
-        <h1 id="auth-title">{isRegister ? "建立你的帳號" : "歡迎回來"}</h1>
+        <p className="auth-eyebrow">{t("auth.eyebrow")}</p>
+        <h1 id="auth-title">{isRegister ? t("auth.registerTitle") : t("auth.loginTitle")}</h1>
         <p className="auth-description">
-          {isRegister ? "建立帳號後，開始安排你的每一天。" : "登入以繼續規劃你的每一天。"}
+          {isRegister ? t("auth.registerDesc") : t("auth.loginDesc")}
         </p>
 
         <form className="auth-form" noValidate onSubmit={submitForm}>
           {isRegister && (
             <label className="auth-field" htmlFor="fullName">
-              姓名
+              {t("auth.fullName")}
               <input
                 autoComplete="name"
                 aria-invalid={Boolean(errors.fullName)}
                 aria-describedby={errors.fullName ? "full-name-error" : undefined}
                 id="fullName"
                 name="fullName"
-                placeholder="請輸入你的姓名"
+                placeholder={t("auth.fullNamePh")}
                 type="text"
               />
               {errors.fullName && <span className="auth-error" id="full-name-error">{errors.fullName}</span>}
@@ -135,7 +150,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
           )}
 
           <label className="auth-field" htmlFor="email">
-            電子郵件
+            {t("auth.email")}
             <input
               autoComplete="email"
               aria-invalid={Boolean(errors.email)}
@@ -149,14 +164,14 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
           </label>
 
           <label className="auth-field" htmlFor="password">
-            密碼
+            {t("auth.password")}
             <input
               autoComplete={isRegister ? "new-password" : "current-password"}
               aria-invalid={Boolean(errors.password)}
               aria-describedby={errors.password ? "password-error" : undefined}
               id="password"
               name="password"
-              placeholder={isRegister ? "至少 8 個字元" : "輸入密碼"}
+              placeholder={isRegister ? t("auth.passwordPhRegister") : t("auth.passwordPhLogin")}
               type="password"
             />
             {errors.password && <span className="auth-error" id="password-error">{errors.password}</span>}
@@ -164,14 +179,14 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
 
           {isRegister && (
             <label className="auth-field" htmlFor="confirmPassword">
-              確認密碼
+              {t("auth.confirmPassword")}
               <input
                 autoComplete="new-password"
                 aria-invalid={Boolean(errors.confirmPassword)}
                 aria-describedby={errors.confirmPassword ? "confirm-password-error" : undefined}
                 id="confirmPassword"
                 name="confirmPassword"
-                placeholder="再次輸入密碼"
+                placeholder={t("auth.confirmPasswordPh")}
                 type="password"
               />
               {errors.confirmPassword && (
@@ -183,7 +198,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
           )}
 
           <button className="auth-submit" disabled={isSubmitting} type="submit">
-            {isSubmitting ? (isRegister ? "建立中..." : "登入中...") : isRegister ? "建立帳號" : "登入"}
+            {isSubmitting ? (isRegister ? t("auth.busyRegister") : t("auth.busyLogin")) : isRegister ? t("auth.submitRegister") : t("auth.submitLogin")}
           </button>
         </form>
 
@@ -192,14 +207,14 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
         </p>
 
         <p className="auth-switch">
-          {isRegister ? "已經有帳號了？" : "還沒有帳號？"}{" "}
+          {isRegister ? t("auth.haveAccount") : t("auth.noAccount")}{" "}
           <Link href={isRegister ? "/login" : "/register"}>
-            {isRegister ? "前往登入" : "建立帳號"}
+            {isRegister ? t("auth.goLogin") : t("auth.goRegister")}
           </Link>
         </p>
 
         <Link className="auth-calendar-link" href="/">
-          返回示範行事曆
+          {t("auth.backToCalendar")}
         </Link>
       </section>
     </main>
