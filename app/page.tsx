@@ -128,11 +128,39 @@ function subscribeToPaletteScheme(onChange: () => void) {
   return () => observer.disconnect();
 }
 
+/* 各學院的螢光色（與 globals.css 的 --neon-1 … --neon-7 相同），
+   直接寫在這裡，讓選色圓點和類別小點不依賴 CSS 也一定看得到顏色 */
+type House = "gryffindor" | "ravenclaw" | "hufflepuff" | "slytherin";
+const NEON_PALETTES: Record<House, string[]> = {
+  gryffindor: ["#ffc83d", "#ff5a3c", "#ff4fa3", "#ff9a1f", "#fff36b", "#ff7cf2", "#6bf0ff"],
+  ravenclaw: ["#4fd8ff", "#ffc77a", "#8a8dff", "#3dffe0", "#c68bff", "#a8f0ff", "#ff8fd0"],
+  hufflepuff: ["#ffe14a", "#ffb03a", "#b8ff57", "#ff8a4c", "#fff6a8", "#7dffb3", "#ff9ec7"],
+  slytherin: ["#3dff8a", "#dfe9ff", "#00ffc8", "#b0ff3a", "#7cefff", "#c7b5ff", "#fff27a"],
+};
+
+function getHouse(): House {
+  const root = document.documentElement;
+  const dark = root.getAttribute("data-theme") === "dark";
+  const blue = root.getAttribute("data-palette") === "blue";
+  if (dark) return blue ? "slytherin" : "hufflepuff";
+  return blue ? "ravenclaw" : "gryffindor";
+}
+
+function getServerHouse(): House {
+  return "gryffindor";
+}
+
+function subscribeToHouse(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-palette"] });
+  return () => observer.disconnect();
+}
+
 function Icon({
   name,
   size = 18,
 }: {
-  name: "calendar" | "users" | "settings" | "plus" | "chevron" | "sparkles" | "check" | "close" | "clock" | "search" | "bell" | "arrow" | "dots" | "filter" | "copy" | "sun" | "menu";
+  name: "calendar" | "users" | "settings" | "plus" | "chevron" | "sparkles" | "check" | "close" | "clock" | "search" | "bell" | "arrow" | "dots" | "filter" | "copy" | "sun" | "menu" | "door" | "pencil";
   size?: number;
 }) {
   const paths: Record<typeof name, ReactNode> = {
@@ -153,6 +181,8 @@ function Icon({
     copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></>,
     sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /></>,
     menu: <><path d="M4 6h16M4 12h16M4 18h16" /></>,
+    pencil: <><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></>,
+    door: <><path d="M6 21V10a6 6 0 0 1 12 0v11" /><path d="M3.5 21h17" /><path d="M12 4.2v1.6M9.2 14h.01M12 8.5l.6 1.2 1.3.2-.95.9.25 1.3L12 11.5l-1.2.6.25-1.3-.95-.9 1.3-.2.6-1.2Z" /></>,
   };
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -290,8 +320,206 @@ function itemColor(item: ScheduleItem, categories: Category[], memberColors: Rec
   };
 }
 
+/* ---------- 螢光字色：每個學院 7 種亮色（定義在 globals.css 的 --neon-1 … --neon-7） ----------
+   類別原本選的色票（categoryPalette 第 N 個）對應到目前學院的第 N 個螢光色，
+   所以切換學院時同一類別會換成該學院的亮色，但不同類別仍保持不同顏色。 */
+const NEON_SLOTS = 7;
+
+function neonSlotForCategory(category: { name: string; color: string } | undefined, fallbackName: string) {
+  const paletteIndex = category ? categoryPalette.indexOf(category.color.toLowerCase()) : -1;
+  if (paletteIndex >= 0) return paletteIndex + 1;
+  const seed = category?.name ?? fallbackName;
+  let hash = 0;
+  for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return (hash % NEON_SLOTS) + 1;
+}
+
+const NEON_GROUP: Record<House, string> = {
+  gryffindor: "#ffd86b",
+  ravenclaw: "#ffc77a",
+  hufflepuff: "#ffe14a",
+  slytherin: "#dfe9ff",
+};
+const NEON_MUTED = "#b8ac8f";
+
+/* 小組成員的螢光色：同樣跟學院配色協調，但刻意避開類別用的 7 種顏色 */
+const MEMBER_NEON_PALETTES: Record<House, string[]> = {
+  gryffindor: ["#ff2e63", "#ffb3c6", "#e8ff4a", "#ff6b00", "#c792ff", "#ffe0a3", "#4dffc3"],
+  ravenclaw: ["#2f7bff", "#e0e8ff", "#ff5a7a", "#5effa0", "#ffde59", "#e8ff5a", "#ff9f6b"],
+  hufflepuff: ["#ff6f61", "#e6ff6b", "#4dd9ff", "#ff5ce1", "#c9a6ff", "#3d8bff", "#ff4d88"],
+  slytherin: ["#39b8ff", "#a0ffd0", "#e2ff8a", "#ff6bd6", "#ffb84d", "#8f7bff", "#ff5c7a"],
+};
+
+// 成員存的是原本色票的色碼，依它在色票中的位置換成目前學院的成員螢光色
+function memberNeon(stored: string | undefined, house: House) {
+  const palette = MEMBER_NEON_PALETTES[house];
+  if (!stored) return palette[0];
+  const value = stored.toLowerCase();
+  let index = pinkMemberPalette.indexOf(value);
+  if (index < 0) index = categoryPalette.indexOf(value);
+  if (index < 0) {
+    let hash = 0;
+    for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    index = hash % palette.length;
+  }
+  return palette[index % palette.length];
+}
+
+// 回傳實際的螢光色色碼（不依賴 CSS 變數）
+function neonColor(item: Pick<ScheduleItem, "category" | "group" | "masked">, categories: Category[], house: House) {
+  if (item.masked) return NEON_MUTED;
+  if (item.group) return NEON_GROUP[house];
+  const category = categories.find((entry) => entry.name === item.category);
+  return NEON_PALETTES[house][neonSlotForCategory(category, item.category) - 1];
+}
+
+// 行程卡片：iOS 風格的玻璃透明感（毛玻璃 + 淡淡類別色 + 上緣高光），不發光
+function neonCardStyle(neon: string) {
+  return {
+    ["--neon" as string]: neon,
+    color: `color-mix(in srgb, ${neon} 72%, #fff)`,
+    border: "1px solid rgba(255, 255, 255, 0.16)",
+    borderTopColor: "rgba(255, 255, 255, 0.34)",
+    borderRadius: 12,
+    background: `linear-gradient(160deg, rgba(255, 255, 255, 0.16) 0%, ${neon}1f 38%, ${neon}0d 100%)`,
+    backdropFilter: "blur(16px) saturate(170%)",
+    WebkitBackdropFilter: "blur(16px) saturate(170%)",
+    boxShadow: `inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -1px 0 rgba(255, 255, 255, 0.05), inset 3px 0 0 ${neon}cc, 0 8px 24px rgba(0, 0, 0, 0.35)`,
+    textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)",
+    filter: "none",
+  };
+}
+
+/* ---------- 魔法特效層：背景漂浮光點、旋轉魔法陣、點擊火花、魔杖游標光點 ---------- */
+const MAGIC_MOTES = Array.from({ length: 22 }, (_, index) => ({
+  left: (index * 37 + 11) % 100,
+  delay: -((index * 1.7) % 18),
+  duration: 14 + ((index * 5) % 12),
+  size: 2 + ((index * 3) % 4),
+  slot: (index % NEON_SLOTS) + 1,
+  sway: ((index * 13) % 40) - 20,
+}));
+
+function MagicLayer() {
+  const layerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (!layer) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduceMotion) return;
+    const finePointer = window.matchMedia("(pointer: fine)").matches;
+
+    const spawn = (className: string, x: number, y: number, style: Record<string, string>, lifetime: number) => {
+      const node = document.createElement("span");
+      node.className = className;
+      node.style.left = `${x}px`;
+      node.style.top = `${y}px`;
+      Object.entries(style).forEach(([key, value]) => node.style.setProperty(key, value));
+      layer.appendChild(node);
+      window.setTimeout(() => node.remove(), lifetime);
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      const { clientX: x, clientY: y } = event;
+      const target = event.target instanceof Element ? event.target : null;
+      // 點到行程卡片時，用那張卡片的螢光色施法
+      const card = target?.closest<HTMLElement>(".event-card, .month-event, .upcoming-item");
+      const color = card ? getComputedStyle(card).getPropertyValue("--neon").trim() : "";
+      const tint = color || "var(--neon-1)";
+      spawn("magic-ring", x, y, { "--spark": tint }, 700);
+      spawn("magic-ring magic-ring-late", x, y, { "--spark": tint }, 900);
+      const count = 12;
+      for (let index = 0; index < count; index += 1) {
+        const angle = (Math.PI * 2 * index) / count + Math.random() * 0.4;
+        const distance = 34 + Math.random() * 46;
+        spawn("magic-spark", x, y, {
+          "--dx": `${Math.cos(angle) * distance}px`,
+          "--dy": `${Math.sin(angle) * distance}px`,
+          "--spark": index % 3 === 0 ? "var(--neon-1)" : tint,
+        }, 800);
+      }
+      if (card) {
+        card.classList.remove("is-casting");
+        void card.offsetWidth;
+        card.classList.add("is-casting");
+        window.setTimeout(() => card.classList.remove("is-casting"), 650);
+      }
+    };
+
+    let lastTrail = 0;
+    const onPointerMove = (event: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastTrail < 45) return;
+      lastTrail = now;
+      spawn("magic-trail", event.clientX, event.clientY, {
+        "--spark": `var(--neon-${(Math.floor(now / 90) % NEON_SLOTS) + 1})`,
+        "--drift": `${(Math.random() - 0.5) * 18}px`,
+      }, 900);
+    };
+
+    window.addEventListener("pointerdown", onPointerDown);
+    if (finePointer) window.addEventListener("pointermove", onPointerMove);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointermove", onPointerMove);
+    };
+  }, []);
+
+  return (
+    <>
+    <div className="magic-fx" ref={layerRef} aria-hidden="true" />
+    <div className="magic-backdrop" aria-hidden="true">
+      <svg className="magic-circle" viewBox="0 0 400 400">
+        <circle cx="200" cy="200" r="190" />
+        <circle cx="200" cy="200" r="172" strokeDasharray="2 9" />
+        <circle cx="200" cy="200" r="120" />
+        <polygon points="200,30 347,285 53,285" />
+        <polygon points="200,370 53,115 347,115" />
+        <circle cx="200" cy="200" r="58" strokeDasharray="14 6" />
+        <text>
+          <textPath href="#magic-rune-path" startOffset="0">
+            ᚠ ᚢ ᚦ ᚨ ᚱ ᚲ ᚷ ᚹ ᚺ ᚾ ᛁ ᛃ ᛇ ᛈ ᛉ ᛊ ᛏ ᛒ ᛖ ᛗ ᛚ ᛜ ᛞ ᛟ ✦ ᚠ ᚢ ᚦ ᚨ ᚱ ᚲ ᚷ ᚹ ᚺ ᚾ ᛁ ᛃ ᛇ ᛈ ✦
+          </textPath>
+        </text>
+        <defs>
+          <path id="magic-rune-path" d="M200,19 a181,181 0 1,1 -0.1,0" />
+        </defs>
+      </svg>
+      {MAGIC_MOTES.map((mote, index) => (
+        <span
+          key={index}
+          className="magic-mote"
+          style={{
+            left: `${mote.left}%`,
+            width: mote.size,
+            height: mote.size,
+            animationDelay: `${mote.delay}s`,
+            animationDuration: `${mote.duration}s`,
+            ["--spark" as string]: `var(--neon-${mote.slot})`,
+            ["--sway" as string]: `${mote.sway}px`,
+          }}
+        />
+      ))}
+    </div>
+    </>
+  );
+}
+
 export default function Home() {
   const paletteScheme = useSyncExternalStore(subscribeToPaletteScheme, getPaletteScheme, getServerPaletteScheme);
+  const house = useSyncExternalStore(subscribeToHouse, getHouse, getServerHouse);
+  const neonColors = NEON_PALETTES[house];
+  // 把目前學院的螢光色寫到 <html> 上，背景光點、點擊火花等 CSS 特效都讀得到
+  useEffect(() => {
+    const root = document.documentElement.style;
+    NEON_PALETTES[house].forEach((color, index) => root.setProperty(`--neon-${index + 1}`, color));
+    root.setProperty("--neon-group", NEON_GROUP[house]);
+    root.setProperty("--neon-muted", NEON_MUTED);
+    root.setProperty("--neon-circle", NEON_PALETTES[house][0]);
+  }, [house]);
+  // 中文介面：讓 CSS 的 html[lang^="zh"] 字體規則（霞鶩文楷 / 思源宋體）生效
+  useEffect(() => { document.documentElement.lang = "zh-Hant"; }, []);
   const memberPalette = paletteScheme === "pink" ? pinkMemberPalette : categoryPalette;
   const [mode, setMode] = useState<"personal" | "group">("personal");
   const [groups, setGroups] = useState<GroupInfo[]>([]);
@@ -593,6 +821,9 @@ export default function Home() {
   const memberColors: Record<string, string> = Object.fromEntries(
     [...(activeGroup?.members ?? [])].sort((left, right) => left.id.localeCompare(right.id))
       .map((member, index) => [member.id, chosenColors[member.id] ?? memberPalette[index % memberPalette.length]]),
+  );
+  const memberNeonColors: Record<string, string> = Object.fromEntries(
+    Object.entries(memberColors).map(([id, stored]) => [id, memberNeon(stored, house)]),
   );
   function memberName(id?: string) {
     return activeGroup?.members.find((member) => member.id === id)?.name ?? "成員";
@@ -1513,10 +1744,14 @@ export default function Home() {
 
   return (
     <main className="app-shell">
+      <MagicLayer />
       <aside className="sidebar">
         <a className="brand" href="#" aria-label="日日首頁">
-          <span className="brand-mark"><Icon name="sun" size={20} /></span>
-          <span>日日<span className="brand-period">.</span></span>
+          <span className="brand-mark"><Icon name="door" size={20} /></span>
+          <span className="brand-text">
+            <span className="brand-name"><em>Room of</em>Requirement</span>
+            <small className="brand-sub">有求必應室</small>
+          </span>
         </a>
         <div className="workspace-label">工作空間</div>
         <nav className="main-nav" aria-label="主要導覽">
@@ -1539,7 +1774,7 @@ export default function Home() {
                 <div key={category.id} style={{ display: "flex", alignItems: "center" }}>
                   <label className="category-option" style={{ flex: 1 }}>
                     <input type="checkbox" checked={visibleCategories.includes(category.name)} onChange={() => toggleCategory(category.name)} />
-                    <span className="category-dot" style={{ backgroundColor: category.color }} />
+                    <span className="category-dot" style={{ backgroundColor: neonColors[neonSlotForCategory(category, category.name) - 1] }} />
                     <span>{category.name}</span>
                     <span className="category-total">{calendarItems.filter((item) => item.category === category.name).length}</span>
                   </label>
@@ -1596,11 +1831,23 @@ export default function Home() {
           <div className="page-heading">
             <div>
               <div className="eyebrow">{mode === "group" ? "一起安排，剛剛好的相聚" : "把時間留給重要的事"}</div>
-              <h1>{mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
+              <div className="page-title-row">
+                <h1>{mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
+                {mode === "group" && activeGroup && (
+                  <button
+                    type="button"
+                    className="rename-group-button"
+                    onClick={() => { setRenameGroupName(activeGroup.name); setModal("rename-group"); }}
+                    aria-label="修改組名"
+                    title="修改組名"
+                  >
+                    <Icon name="pencil" size={16} />
+                  </button>
+                )}
+              </div>
               <p>{mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
             </div>
             <div className="heading-buttons">
-              {mode === "group" && activeGroup && <button type="button" className="button secondary" onClick={() => { setRenameGroupName(activeGroup.name); setModal("rename-group"); }}>修改組名</button>}
               {mode === "group" && activeGroup && <DeleteGroupButton key={activeGroup.id} groupId={activeGroup.id} groupName={activeGroup.name} />}
               {mode === "group" && activeGroup && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />複製邀請連結</button>}
               {(mode === "personal" || (mode === "group" && activeGroup)) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />新增行程</button>}
@@ -1683,7 +1930,7 @@ export default function Home() {
               <div className="member-list">
                 {activeGroup.members.map((member) => (
                   <span className="member-chip" key={`${activeGroup.id}-${member.id}`}>
-                    <span className="member-avatar" style={{ background: memberColors[member.id], color: "#fff" }}>{member.name.slice(0, 1)}</span>
+                    <span className="member-avatar" style={{ background: memberNeonColors[member.id], color: "#0a0908", boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 2px 6px rgba(0, 0, 0, 0.35)", fontWeight: 700 }}>{member.name.slice(0, 1)}</span>
                     {member.name}{member.id === currentUserId ? "（我）" : ""}
                   </span>
                 ))}
@@ -1716,7 +1963,11 @@ export default function Home() {
               </div>
               <div aria-label="我的顏色" style={{ display: "flex", alignItems: "center", gap: 9 }}>
                 <span style={{ fontSize: 10 }}>我的顏色</span>
-                {memberPalette.map((color) => <button type="button" key={color} aria-label={`我的顏色 ${color}`} aria-pressed={memberColors[currentUserId] === color} className={`color-choice ${memberColors[currentUserId] === color ? "color-selected" : ""}`} style={{ backgroundColor: color, width: 20, height: 20 }} onClick={() => chooseMyColor(color)} />)}
+                {memberPalette.map((color, index) => {
+                  const neon = MEMBER_NEON_PALETTES[house][index % MEMBER_NEON_PALETTES[house].length];
+                  const selected = memberColors[currentUserId] === color;
+                  return <button type="button" key={color} aria-label={`我的顏色 ${color}`} aria-pressed={selected} className={`color-choice ${selected ? "color-selected" : ""}`} style={{ backgroundColor: neon, borderColor: "#0a0908", width: 20, height: 20, boxShadow: selected ? `0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.5)` : `0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45)` }} onClick={() => chooseMyColor(color)} />;
+                })}
               </div>
             </section>
           )}
@@ -1738,7 +1989,7 @@ export default function Home() {
                   <div className="day-column" key={getDateKey(date)} style={{ height: hours.length * HOUR_HEIGHT }}>
                     {hours.map((hour) => <div className="hour-cell" key={hour} />)}
                     {layoutLanes(visibleItems.filter((item) => item.date === getDateKey(date))).map(({ item, lane, lanes }) => {
-                      const color = itemColor(item, categories, memberColors);
+                      const color = itemColor(item, categories, memberNeonColors);
                       return (
                         <button
                           key={item.id}
@@ -1750,15 +2001,15 @@ export default function Home() {
                             width: `calc(${100 / lanes}% - 4px)`,
                             top: `${(Math.max(item.start, DAY_START) - DAY_START) * HOUR_HEIGHT + 2}px`,
                             height: `${Math.max((item.end - Math.max(item.start, DAY_START)) * HOUR_HEIGHT - 4, 36)}px`,
-                            backgroundColor: color.softColor,
-                            borderLeftColor: color.color,
-                            color: item.masked ? "#747984" : "#33394a",
+                            ...(item.masked
+                              ? { backgroundColor: color.softColor, borderLeftColor: color.color }
+                              : neonCardStyle(neonColor(item, categories, house))),
                           }}
                           onClick={() => item.masked ? showToast("為保護隱私，不會顯示這段行程的詳細資訊")
                             : item.group ? void removeItem(item) : openEditEvent(item)}
                         >
-                          <span className="event-title">{lockedIds.includes(item.id) ? `🔒 ${item.title}` : item.title}</span>
-                          <span className="event-time">{formatTime(item.start)} – {formatTime(item.end)}</span>
+                          <span className="event-title" style={item.masked ? undefined : { color: `color-mix(in srgb, ${neonColor(item, categories, house)} 72%, #fff)`, textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{lockedIds.includes(item.id) ? `🔒 ${item.title}` : item.title}</span>
+                          <span className="event-time" style={item.masked ? undefined : { color: "rgba(255, 255, 255, 0.72)", textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{formatTime(item.start)} – {formatTime(item.end)}</span>
                         </button>
                       );
                     })}
@@ -1786,7 +2037,11 @@ export default function Home() {
                             <span
                               className={`month-event ${item.masked ? "masked" : ""} ${item.group ? "group" : ""}`}
                               key={item.id}
-                              style={item.group ? undefined : { borderLeftColor: itemColor(item, categories, memberColors).color, backgroundColor: itemColor(item, categories, memberColors).softColor }}
+                              style={{
+                                ...(item.masked
+                                  ? { borderLeftColor: itemColor(item, categories, memberNeonColors).color }
+                                  : neonCardStyle(neonColor(item, categories, house))),
+                              }}
                               title={`${item.title}・${dateLabel(date)} ${String(Math.floor(item.start)).padStart(2, "0")}:${item.start % 1 ? "30" : "00"}`}
                             >
                               {item.title}
@@ -1813,7 +2068,7 @@ export default function Home() {
             <div className="upcoming-title"><span className="upcoming-icon"><Icon name="clock" size={16} /></span><strong>接下來</strong><span>本週值得期待的時刻</span></div>
             <div className="upcoming-items">
               {visibleItems.slice(0, 3).map((item) => (
-                <div className="upcoming-item" key={`next-${item.id}`}><span className="upcoming-dot" style={{ backgroundColor: itemColor(item, categories, memberColors).color }} /><span className="upcoming-name">{item.title}</span><span className="upcoming-date">{dateLabel(parseDateKey(item.date))}・{String(Math.floor(item.start)).padStart(2, "0")}:{item.start % 1 ? "30" : "00"}</span></div>
+                <div className="upcoming-item" key={`next-${item.id}`} style={{ ["--neon" as string]: neonColor(item, categories, house) }}><span className="upcoming-dot" style={{ backgroundColor: neonColor(item, categories, house) }} /><span className="upcoming-name" style={{ color: neonColor(item, categories, house) }}>{item.title}</span><span className="upcoming-date">{dateLabel(parseDateKey(item.date))}・{String(Math.floor(item.start)).padStart(2, "0")}:{item.start % 1 ? "30" : "00"}</span></div>
               ))}
             </div>
           </div>
@@ -1873,7 +2128,7 @@ export default function Home() {
                 <p className="proposal-note">確認前不會新增行程；送出前會再次檢查時間衝突</p>
                 {proposal.map((item, index) => (
                   <div className="proposal-row" key={index}>
-                    <span className="proposal-color" style={{ backgroundColor: itemColor({ ...item, id: "proposal" }, categories).color }} />
+                    <span className="proposal-color" style={{ backgroundColor: neonColor(item, categories, house) }} />
                     <div>
                       <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                         <input aria-label="提案標題" className="proposal-input" value={item.title} onChange={(event) => updateProposal(index, { title: event.target.value })} />
@@ -1899,7 +2154,7 @@ export default function Home() {
                 <div className="proposal-heading"><span>要刪除哪一個？</span><button onClick={() => setDeleteCandidates(null)} aria-label="取消刪除"><Icon name="close" size={15} /></button></div>
                 {deleteCandidates.map((item) => (
                   <div className="proposal-row" key={item.id}>
-                    <span className="proposal-color" style={{ backgroundColor: itemColor(item, categories).color }} />
+                    <span className="proposal-color" style={{ backgroundColor: neonColor(item, categories, house) }} />
                     <div><strong>{item.title}</strong><small>{dateLabel(parseDateKey(item.date))}（{weekdayLabel(parseDateKey(item.date))}）{formatTime(item.start)} – {formatTime(item.end)}・{item.group ? `小組「${groups.find((group) => group.id === item.groupId)?.name ?? ""}」` : item.category}</small></div>
                     <span style={{ display: "grid", gap: 4 }}>
                       {item.group && !hiddenIds.includes(item.id) && <button type="button" className="button secondary" onClick={() => hideFromPersonal(item)}>只對我隱藏</button>}
@@ -2079,7 +2334,13 @@ export default function Home() {
               <form className="modal-form" onSubmit={saveCategory}>
                 <label>類別名稱<input autoFocus value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="例如：運動、社團" /></label>
                 <div className="color-picker-label">選擇代表色彩</div>
-                <div className="color-picker">{categoryPalette.map((color) => <button type="button" aria-label={`選擇色彩 ${color}`} aria-pressed={categoryColor === color} className={`color-choice ${categoryColor === color ? "color-selected" : ""}`} style={{ backgroundColor: color }} onClick={() => setCategoryColor(color)} key={color} />)}</div>
+                <div className="color-picker">{categoryPalette.map((color, index) => <button type="button" aria-label={`選擇色彩 ${color}`} aria-pressed={categoryColor === color} className={`color-choice neon-choice ${categoryColor === color ? "color-selected" : ""}`} style={{
+                  backgroundColor: neonColors[index],
+                  borderColor: "#0a0908",
+                  boxShadow: categoryColor === color
+                    ? `0 0 0 2px rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.5)`
+                    : `0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.45)`,
+                }} onClick={() => setCategoryColor(color)} key={color} />)}</div>
                 <div className="modal-actions">{editingCategoryId && <button type="button" className="button secondary danger" onClick={deleteCategory}>刪除類別</button>}<button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存類別</button></div>
               </form>
             )}
