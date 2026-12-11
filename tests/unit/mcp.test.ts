@@ -111,4 +111,22 @@ describe("MCP Core (Server, Client, tools/list, tools/call)", () => {
     const unknownTool = await client.callTool("non_existent_tool", {});
     expect(unknownTool.result.isError).toBe(true);
   });
+
+  it("supports ping, notifications/initialized, and validates required tool arguments", async () => {
+    const server = createRiriMcpServer();
+    const pingRes = await server.handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "ping" });
+    expect(pingRes.error).toBeUndefined();
+    expect(pingRes.result).toEqual({});
+
+    const initNotif = await server.handleJsonRpc({
+      jsonrpc: "2.0",
+      id: null,
+      method: "notifications/initialized",
+    });
+    expect(initNotif.error).toBeUndefined();
+
+    const missingArgs = await server.callTool("create_study_plan", { subject: "作業系統" });
+    expect(missingArgs.isError).toBe(true);
+    expect(missingArgs.content[0].text).toContain("examDateKey");
+  });
 });

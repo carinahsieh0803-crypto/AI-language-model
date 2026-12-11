@@ -349,7 +349,19 @@ export async function runButlerWithMcp(options: {
     };
   }
 
-  // 4. 一般自然語言排程 -> 呼叫 MCP schedule_tasks
+  // 4. 一般自然語言排程 -> 先判斷是否有排程意圖，避免純閒聊或無效輸入產生誤報的 MCP 錯誤
+  const hasScheduleSignal = /安排|排程|排入|排|預留|新增|加入|找|明天|後天|大後天|今天|今日|今晚|明早|明晚|週|周|星期|禮拜|每天|每日|天天|凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間|小時|分鐘|鐘頭|\d{1,2}\s*(?:[:：]\d{2}|點|月|\/)/.test(text);
+  if (!hasScheduleSignal) {
+    return {
+      reply: formatReplyWithPersona(
+        "我可以幫你排行程、安排考試倒數讀書計畫或查空檔。例如「下週三下午排 2 小時複習微積分」或「我 12/18 要考作業系統，共 8 章，幫我安排讀書計畫」。",
+        persona,
+      ),
+      discoveredTools,
+      toolRecords,
+    };
+  }
+
   if (hasTool("schedule_tasks")) {
     const { result, record } = await options.mcpClient.callTool("schedule_tasks", {
       text,

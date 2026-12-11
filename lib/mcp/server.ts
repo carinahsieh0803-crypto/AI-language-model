@@ -48,6 +48,16 @@ export class McpServer {
       };
     }
 
+    const missing = (entry.definition.inputSchema.required ?? []).filter(
+      (field) => args[field] === undefined || args[field] === null || args[field] === "",
+    );
+    if (missing.length > 0) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `缺少必要參數：${missing.join("、")}` }],
+      };
+    }
+
     try {
       return await entry.handler(args, context);
     } catch (error) {
@@ -80,6 +90,14 @@ export class McpServer {
           capabilities: { tools: {} },
           serverInfo: this.serverInfo,
         },
+      };
+    }
+
+    if (request.method === "notifications/initialized" || request.method === "ping") {
+      return {
+        jsonrpc: "2.0",
+        id: request.id ?? null,
+        result: {},
       };
     }
 

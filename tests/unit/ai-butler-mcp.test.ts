@@ -76,6 +76,35 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     expect(res.reply).toContain("作業系統：第 1 章");
   });
 
+  it("parses '18:00之後' as a 18:00-24:00 window and cleans filler words from title", async () => {
+    const server = createRiriMcpServer();
+    // 2026-12-09 (週三) -> 下週為 2026-12-14 ~ 2026-12-20
+    // 假設 2026-12-14 18:00-19:00 已有行程，應該自動避開排到 19:00-20:00
+    const client = new McpClient(
+      new InProcessMcpTransport(server, () => ({
+        now,
+        busyByDate: {
+          "2026-12-14": [{ start: 18, end: 19 }],
+        },
+      })),
+    );
+
+    const res = await runButlerWithMcp({
+      text: "下周每天練舞一小時 幫我排18:00之後",
+      mcpClient: client,
+      planMode: "parent",
+      now,
+    });
+
+    expect(res.toolRecords[0].toolName).toBe("schedule_tasks");
+    expect(res.toolRecords[0].isError).toBe(false);
+    expect(res.proposals).toHaveLength(7);
+    expect(res.proposals?.every((p) => p.title === "練舞")).toBe(true);
+    expect(res.proposals?.every((p) => p.start >= 18 && p.end <= 24)).toBe(true);
+    const monday = res.proposals?.find((p) => p.date === "2026-12-14");
+    expect(monday).toMatchObject({ start: 19, end: 20 });
+  });
+
   it("normalizes and formats replies according to custom AI persona", () => {
     const persona = normalizePersona({
       name: "嚴師管家",

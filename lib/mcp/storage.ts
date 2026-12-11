@@ -51,6 +51,9 @@ export async function loadExternalMcpServers(): Promise<{
     }
 
     const synced = (data as SupabaseMcpRow[]).map(rowToConfig);
+    if (synced.length === 0 && localServers.length > 0) {
+      return { servers: localServers, storage: "local" };
+    }
     saveLocalExternalMcpServers(synced);
     return { servers: synced, storage: "supabase" };
   } catch {

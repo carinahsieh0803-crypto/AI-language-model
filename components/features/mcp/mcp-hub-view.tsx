@@ -19,6 +19,7 @@ type McpHubViewProps = {
   onUpsertServer: (server: ExternalMcpServerConfig) => Promise<void>;
   onDeleteServer: (serverId: string) => Promise<void>;
   onTestServer: (server: ExternalMcpServerConfig) => Promise<void>;
+  onTryPrompt?: (prompt: string) => void;
   onShowToast: (message: string) => void;
 };
 
@@ -54,9 +55,11 @@ export function McpHubView({
   onUpsertServer,
   onDeleteServer,
   onTestServer,
+  onTryPrompt,
   onShowToast,
 }: McpHubViewProps) {
   const [formOpen, setFormOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -194,32 +197,80 @@ export function McpHubView({
         </div>
       </div>
 
+      <section className="mcp-section-card" style={{ borderColor: "#cde8d7", background: "#f6fcf8" }}>
+        <div className="mcp-section-head" style={{ marginBottom: 10 }}>
+          <div>
+            <h3 style={{ color: "#276944" }}>✓ MCP 已自動連線，免設定即可直接使用</h3>
+            <p>
+              MCP 是讓右側「AI 管家」自動呼叫各種工具的橋樑。系統已自動連上
+              <strong> {builtinTools.length} 個內建排程工具</strong>
+              {externalToolCount > 0 ? <> 與 <strong>{externalToolCount} 個外部擴充工具</strong></> : ""}
+              ，你不需要填任何網址或 API Key，直接點下方按鈕或在右側聊天框輸入即可體驗：
+            </p>
+          </div>
+        </div>
+        {onTryPrompt && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => onTryPrompt("我 12/18 要考作業系統，總共有 8 章，幫我安排讀書計畫。")}
+            >
+              📅 安排 12/18 作業系統讀書計畫（內建 MCP）
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => onTryPrompt("幫我查一下台北天氣適合外出嗎？")}
+            >
+              🌤️ 查詢台北天氣建議（外部 MCP）
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => onTryPrompt("幫我拆解作業系統期末報告的步驟")}
+            >
+              🧩 拆解作業系統期末報告（外部 MCP）
+            </button>
+          </div>
+        )}
+      </section>
+
       <section className="mcp-section-card">
         <div className="mcp-section-head">
           <div>
-            <h3>Gemini API Key 設定</h3>
-            <p>設定後 AI 管家將啟用 Gemini 2.5 動態 Tool Calling 自動串接所有內建與外部 MCP 工具；未設定時優先使用伺服器環境變數或退回規則式解析。</p>
+            <h3>進階設定：Gemini API Key（選填）</h3>
+            <p>不填也能正常使用全部 MCP 工具；若填入 Gemini API Key，AI 管家會改用 Gemini 2.5 進行更自由的自然語言對話。</p>
           </div>
-        </div>
-        <div className="mcp-key-row">
-          <input
-            type="password"
-            value={keyDraft}
-            onChange={(e) => setKeyDraft(e.target.value)}
-            placeholder="輸入 Gemini API Key（AIza...，留空則使用伺服器預設）"
-            aria-label="Gemini API Key"
-          />
           <button
             type="button"
-            className="button primary"
-            onClick={() => {
-              onSaveGeminiApiKey(keyDraft.trim());
-              onShowToast(keyDraft.trim() ? "已儲存自訂 Gemini API Key" : "已清除自訂 Key，將使用伺服器預設");
-            }}
+            className="button secondary"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
           >
-            儲存金鑰
+            {advancedOpen ? "收合設定" : "展開設定"}
           </button>
         </div>
+        {advancedOpen && (
+          <div className="mcp-key-row">
+            <input
+              type="password"
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+              placeholder="輸入 Gemini API Key（AIza...，留空則使用伺服器預設）"
+              aria-label="Gemini API Key"
+            />
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => {
+                onSaveGeminiApiKey(keyDraft.trim());
+                onShowToast(keyDraft.trim() ? "已儲存自訂 Gemini API Key" : "已清除自訂 Key，將使用伺服器預設");
+              }}
+            >
+              儲存金鑰
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="mcp-section-card">

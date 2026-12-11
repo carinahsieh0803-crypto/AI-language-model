@@ -9,6 +9,7 @@ import type { McpExecutionRecord } from "@/lib/mcp/types";
 import { runButlerWithMcp } from "@/lib/ai-butler-agent";
 import {
   DEFAULT_AI_PERSONA,
+  formatReplyWithPersona,
   loadAiPersona,
   saveAiPersona,
   TONE_LABELS,
@@ -409,11 +410,34 @@ export default function Home() {
     }
 
     let cancelled = false;
-    void loadExternalMcpServers().then(({ servers, storage }) => {
+    void loadExternalMcpServers().then(async ({ servers, storage }) => {
       if (cancelled) return;
-      setExternalServers(servers);
-      setMcpStorageMode(storage);
-      for (const srv of servers) {
+      let activeList = servers;
+      let activeStorage = storage;
+
+      // 首次使用時自動連上內建的示範外部 MCP Server，免去手動輸入網址與設定
+      if (activeList.length === 0 && typeof window !== "undefined") {
+        const nowIso = new Date().toISOString();
+        const defaultServer: ExternalMcpServerConfig = {
+          id: "default-riri-demo-mcp",
+          name: "日日擴充工具箱（自動連線）",
+          url: `${window.location.origin}/api/mcp/demo`,
+          transport: "http",
+          headers: {},
+          enabled: true,
+          requireConfirmation: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        const saved = await upsertExternalMcpServer(defaultServer, []);
+        if (cancelled) return;
+        activeList = saved.servers;
+        activeStorage = saved.storage;
+      }
+
+      setExternalServers(activeList);
+      setMcpStorageMode(activeStorage);
+      for (const srv of activeList) {
         if (srv.enabled) {
           void testExternalServer(srv);
         }
@@ -1169,6 +1193,87 @@ export default function Home() {
         return;
       }
 
+      // 無 Gemini API Key 時，若指令符合已連線外部 MCP 工具（天氣／番茄鐘／拆解任務），直接透過 Proxy 呼叫
+      const connectedExternal = getEnabledExternalServersWithTools();
+      let matchedExternal: {
+        server: ExternalMcpServerConfig;
+        toolName: string;
+        args: Record<string, unknown>;
+      } | null = null;
+
+      for (const entry of connectedExternal) {
+        const names = new Set(entry.tools.map((t) => t.name));
+        if (/天氣|氣溫|下雨|降雨/.test(text) && names.has("get_weather_brief")) {
+          const cityMatch = text.match(/台北|臺北|新北|桃園|台中|臺中|台南|臺南|高雄|新竹|花蓮|基隆|宜蘭/);
+          matchedExternal = {
+            server: entry.server,
+            toolName: "get_weather_brief",
+            args: { city: (cityMatch?.[0] ?? "台北").replace("臺", "台") },
+          };
+          break;
+        }
+        if (/番茄鐘|專注節奏|專注計畫|pomodoro/i.test(text) && names.has("suggest_pomodoro_plan")) {
+          const minMatch = text.match(/(\d+)\s*分鐘/);
+          const hrMatch = text.match(/(\d+(?:\.\d+)?)\s*小時/);
+          const minutes = minMatch ? Number(minMatch[1]) : hrMatch ? Math.round(Number(hrMatch[1]) * 60) : 90;
+          const topic = text
+            .replace(/幫我|規劃|安排|一下|番茄鐘|專注節奏|專注計畫|pomodoro|\d+(?:\.\d+)?\s*(?:分鐘|小時)|的/gi, "")
+            .trim() || "專注學習";
+          matchedExternal = {
+            server: entry.server,
+            toolName: "suggest_pomodoro_plan",
+            args: { minutes, topic },
+          };
+          break;
+        }
+        if (/拆解|分解|步驟|怎麼開始/.test(text) && names.has("break_down_task")) {
+          const goal = text
+            .replace(/幫我|拆解|分解|步驟|怎麼開始|一下|的|這個|任務/g, "")
+            .trim() || "期末專題";
+          matchedExternal = {
+            server: entry.server,
+            toolName: "break_down_task",
+            args: { goal },
+          };
+          break;
+        }
+      }
+
+      if (matchedExternal) {
+        try {
+          const out = await callExternalMcpViaProxy({
+            action: "callTool",
+            server: matchedExternal.server,
+            toolName: matchedExternal.toolName,
+            arguments: matchedExternal.args,
+          });
+          const replyText = out.result?.content.map((c) => c.text).join("\n") || "已完成外部工具呼叫。";
+          const record: McpExecutionRecord = {
+            id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            toolName: matchedExternal.toolName,
+            arguments: matchedExternal.args,
+            result: out.result ?? { content: [{ type: "text", text: replyText }] },
+            isError: Boolean(out.result?.isError),
+            durationMs: out.durationMs,
+            timestamp: new Date().toISOString(),
+            serverId: matchedExternal.server.id,
+            serverName: matchedExternal.server.name,
+            source: "external",
+          };
+          applyButlerOutput(
+            text,
+            {
+              reply: formatReplyWithPersona(replyText, persona, { isError: record.isError }),
+              toolRecords: [record],
+            },
+            true,
+          );
+          return;
+        } catch {
+          // 外部呼叫失敗時退回內建 MCP 流程
+        }
+      }
+
       const studySessions: StudySession[] = userItems
         .filter((item) => lockedIds.includes(item.id) && !item.group && !item.masked)
         .map((item) => ({
@@ -1513,6 +1618,17 @@ export default function Home() {
             </div>
             <button className="add-category" onClick={() => openCategoryModal()}><Icon name="plus" size={15} />新增類別</button>
           </section>
+        ) : mode === "mcp" ? (
+          <section className="side-section">
+            <div className="section-heading"><span>MCP 狀態</span></div>
+            <div className="group-list">
+              <p className="group-empty-hint">
+                內建工具：{builtinMcpTools.length} 個<br />
+                外部伺服器：{externalServers.length} 個
+              </p>
+              <button className="add-category" onClick={() => setMode("personal")}><Icon name="calendar" size={15} />回到個人行事曆</button>
+            </div>
+          </section>
         ) : (
           <section className="side-section">
             <div className="section-heading"><span>我的小組</span><button className="icon-button subtle" onClick={() => setModal("group")} aria-label="建立小組"><Icon name="plus" size={16} /></button></div>
@@ -1581,6 +1697,10 @@ export default function Home() {
               onUpsertServer={handleUpsertExternalServer}
               onDeleteServer={handleDeleteExternalServer}
               onTestServer={testExternalServer}
+              onTryPrompt={(prompt) => {
+                setAssistantOpen(true);
+                void submitPromptText(prompt);
+              }}
               onShowToast={showToast}
             />
           ) : (

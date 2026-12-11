@@ -124,30 +124,39 @@ function parseSegment(segment: string, now: Date, inherited: When) {
 
   const clock = `(${NUM})\\s*(?::(\\d{2})|點(?:(半)|(\\d{1,2})分?)?)`;
   const rangeMatch = rest.match(new RegExp(`(\\d{1,2}|[一二兩三四五六七八九十]+)\\s*(?::(\\d{2})|點(半)?)?\\s*(?:到|至|-|~)\\s*${clock}`));
-  const timeMatch = rangeMatch ? null : rest.match(new RegExp(clock));
+  const timeMatch = rangeMatch ? null : rest.match(new RegExp(`${clock}\\s*(之後|以後|後|起|之前|以前|前)?`));
   let start: number | undefined;
+  let windowBound: TimeRange | undefined;
   if (rangeMatch) {
     start = toHour(rangeMatch[1], rangeMatch[2], Boolean(rangeMatch[3]), period);
     let end = toHour(rangeMatch[4], rangeMatch[5] ?? rangeMatch[7], Boolean(rangeMatch[6]), period);
     if (end <= start && end + 12 > start) end += 12;
     duration = end - start;
     rest = rest.replace(rangeMatch[0], " ");
-  } else if (timeMatch && !(timeMatch[0] === "一點" && !period)) {
-    start = toHour(timeMatch[1], timeMatch[2] ?? timeMatch[4], Boolean(timeMatch[3]), period);
+  } else if (timeMatch && !(timeMatch[0].trim() === "一點" && !period)) {
+    const hour = toHour(timeMatch[1], timeMatch[2] ?? timeMatch[4], Boolean(timeMatch[3]), period);
+    const modifier = timeMatch[5];
+    if (modifier === "之後" || modifier === "以後" || modifier === "後" || modifier === "起") {
+      windowBound = { start: hour, end: 24 };
+    } else if (modifier === "之前" || modifier === "以前" || modifier === "前") {
+      windowBound = { start: 6, end: hour };
+    } else {
+      start = hour;
+    }
     rest = rest.replace(timeMatch[0], " ");
   }
 
-  const filler = "請|麻煩|可以|能不能|能|幫我們|幫我|幫忙|幫|替我|我想要|我想|我要|想要|需要|安排|排程|排入|排(?!球|練|舞)|預留|新增|加入|找一個|找個|找一段|找|給|時間|時段|空檔|行事曆|行程|一下|一段|一個|在|的|去|要|有";
+  const filler = "請|麻煩|可以|能不能|能|幫我們|幫我|幫忙|幫|替我|我想要|我想|我要|我|想要|需要|安排|排程|排入|排(?!球|練|舞)|預留|新增|加入|找一個|找個|找一段|找|給|時間|時段|空檔|行事曆|行程|一下|一段|一個|在|的|去|要|有";
   const title = rest
     .replace(/\s+/g, " ")
     .replace(new RegExp(`^(?:${filler}|\\s|[。.!?:])+`), "")
-    .replace(new RegExp(`(?:幫我安排|幫我排|安排|時間|時段|行程|的|吧|嗎|喔|一下|\\s|[。.!?:])+$`), "")
+    .replace(new RegExp(`(?:幫我們安排|幫我們排|幫我安排|幫我排|幫我|安排|排程|排入|時間|時段|行程|的|吧|嗎|喔|一下|\\s|[。.!?:])+$`), "")
     .trim();
 
-  const hasSignal = duration !== undefined || start !== undefined
+  const hasSignal = duration !== undefined || start !== undefined || windowBound !== undefined
     || Boolean(when.dates || when.deadline || when.period || when.repeatDaily)
     || /安排|排|預留|新增/.test(segment);
-  return { title, duration, start, when, hasSignal, error: dated.error };
+  return { title, duration, start, windowBound, when, hasSignal, error: dated.error };
 }
 
 export const PERIOD_GUIDE = "上午 06:00–12:00、中午 11:00–14:00、下午 12:00–18:00、傍晚 17:00–20:00、晚上 18:00–24:00";
@@ -218,11 +227,19 @@ export function planFromMessage(
     const duration = parsed.duration ?? 1;
     if (parsed.duration === undefined) usedDefaultDuration = true;
     if (!(duration > 0 && duration <= 16)) return { success: false, reply: "時長需大於 0 且不超過 16 小時，請調整後再試。" };
+    const periodWin = periodWindow(when.period);
     const fullWindow = parsed.start !== undefined
       ? { start: parsed.start, end: parsed.start + duration }
-      : periodWindow(when.period) ?? { start: 6, end: 24 };
+      : parsed.windowBound
+        ? (periodWin
+          ? { start: Math.max(parsed.windowBound.start, periodWin.start), end: Math.min(parsed.windowBound.end, periodWin.end) }
+          : parsed.windowBound)
+        : periodWin ?? { start: 6, end: 24 };
     if (fullWindow.start < 6) return { success: false, reply: "行事曆的時間是早上 06:00 到晚上 24:00，請換一個時段。" };
     if (fullWindow.end > 24) return { success: false, reply: "這個時段會超過晚上 12 點，請拆開安排。" };
+    if (fullWindow.end - fullWindow.start < duration) {
+      return { success: false, reply: `「${parsed.title}」指定的時段範圍（${clockText(fullWindow.start)}–${clockText(fullWindow.end)}）不足 ${Math.round(duration * 100) / 100} 小時，請調整時間。` };
+    }
 
     let dateKeys = when.dates;
     if (!dateKeys) {
@@ -277,11 +294,24 @@ export function planFromMessage(
 
       if (!result) {
         const range = `${when.period ?? "可安排時段"}（${clockText(fullWindow.start)}–${clockText(fullWindow.end)}）`;
+        let alternativeHint = "";
+        if (!when.repeatDaily && candidateDates.length === 1) {
+          const singleDate = candidateDates[0];
+          const alt = createScheduleProposals(
+            [{ ...task, window: { start: 6, end: 24 } }],
+            [singleDate],
+            busy,
+            earliest,
+          );
+          if (alt && alt[0]) {
+            alternativeHint = `（當天其他空檔例如 ${clockText(alt[0].start)}–${clockText(alt[0].end)}）`;
+          }
+        }
         return {
           success: false,
           reply: when.repeatDaily
             ? `「${parsed.title}」並非每天都有${range}的連續 ${Math.round(duration * 100) / 100} 小時空檔，請調整時間或改短時長後再試。`
-            : `「${parsed.title}」在${range}找不到連續 ${Math.round(duration * 100) / 100} 小時的空檔，可以縮短時間或換個時段。`,
+            : `「${parsed.title}」在${range}找不到連續 ${Math.round(duration * 100) / 100} 小時的空檔${alternativeHint}，可以縮短時間或換個時段。`,
         };
       }
 
