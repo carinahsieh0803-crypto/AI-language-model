@@ -6,12 +6,10 @@ import type { McpExecutionRecord } from "@/lib/mcp/types";
 export function McpStatusBadge({
   connectedCount,
   totalToolCount,
-  hasGeminiKey,
   onOpenHub,
 }: {
   connectedCount: number;
   totalToolCount: number;
-  hasGeminiKey: boolean;
   onOpenHub: () => void;
 }) {
   return (
@@ -23,9 +21,7 @@ export function McpStatusBadge({
           {connectedCount > 0 ? `（${connectedCount} 外部）` : ""}
         </span>
       </button>
-      <span className={`llm-mode-badge ${hasGeminiKey ? "is-gemini" : ""}`}>
-        {hasGeminiKey ? "Gemini 2.5" : "規則模式"}
-      </span>
+      <span className="llm-mode-badge">純 MCP 引擎</span>
     </div>
   );
 }

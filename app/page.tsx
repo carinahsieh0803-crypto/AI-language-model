@@ -1513,6 +1513,60 @@ export default function Home() {
     showToast(`已刪除「${item.title}」`);
   }
 
+  async function removeAllCandidates() {
+    if (!deleteCandidates || deleteCandidates.length === 0) return;
+    const count = deleteCandidates.length;
+    const hasGroup = deleteCandidates.some((item) => item.group);
+    const hasLocked = deleteCandidates.some((item) => lockedIds.includes(item.id));
+    const notes = [
+      hasGroup ? "包含小組行程，刪除後所有成員都看不到。" : "",
+      hasLocked ? "包含已鎖定的讀書時段。" : "",
+    ].filter(Boolean).join("\n");
+    if (!window.confirm(`確定要一鍵刪除這 ${count} 筆行程嗎？${notes ? `\n${notes}` : ""}`)) return;
+
+    const personalIds = deleteCandidates.filter((item) => !item.group).map((item) => item.id);
+    const groupIds = deleteCandidates.filter((item) => item.group).map((item) => item.id);
+    const deletedIds = new Set<string>();
+
+    if (personalIds.length > 0) {
+      const { data, error } = await supabase.from("events").delete().in("id", personalIds).select("id");
+      if (error) {
+        showToast(`批次刪除失敗：${error.message}`);
+        return;
+      }
+      for (const row of data ?? []) deletedIds.add(row.id);
+    }
+
+    if (groupIds.length > 0) {
+      const { data, error } = await supabase.from("app_group_events").delete().in("id", groupIds).select("id");
+      if (error) {
+        showToast(`小組行程批次刪除失敗：${error.message}`);
+        return;
+      }
+      for (const row of data ?? []) deletedIds.add(row.id);
+    }
+
+    if (deletedIds.size === 0) {
+      showToast("沒有刪除任何行程（可能沒有刪除權限）");
+      return;
+    }
+
+    const remainingLocked = lockedIds.filter((id) => !deletedIds.has(id));
+    if (remainingLocked.length !== lockedIds.length) {
+      setLockedIds(remainingLocked);
+      try {
+        window.localStorage.setItem(lockedStorageKey(currentUserId), JSON.stringify(remainingLocked));
+      } catch {
+        // 忽略無法寫入瀏覽器儲存空間的情況
+      }
+    }
+
+    setUserItems((current) => current.filter((entry) => !deletedIds.has(entry.id)));
+    const remainingCandidates = deleteCandidates.filter((entry) => !deletedIds.has(entry.id));
+    setDeleteCandidates(remainingCandidates.length > 0 ? remainingCandidates : null);
+    showToast(`已一鍵刪除 ${deletedIds.size} 筆行程`);
+  }
+
   function clearChat() {
     if (!window.confirm("確定要清除聊天紀錄嗎？行事曆上的行程不會被刪除。")) return;
     try {
@@ -2008,6 +2062,14 @@ export default function Home() {
                     </span>
                   </div>
                 ))}
+                {deleteCandidates.length > 1 && (
+                  <div className="proposal-actions">
+                    <button type="button" className="proposal-cancel" onClick={() => setDeleteCandidates(null)}>取消</button>
+                    <button type="button" className="button secondary danger" style={{ marginRight: 0 }} onClick={() => void removeAllCandidates()}>
+                      一鍵全部刪除（{deleteCandidates.length} 筆）
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             <div ref={chatEndRef} />

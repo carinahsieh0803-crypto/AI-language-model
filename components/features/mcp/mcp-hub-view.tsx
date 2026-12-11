@@ -14,8 +14,6 @@ type McpHubViewProps = {
   serverStates: Record<string, ExternalMcpServerState>;
   builtinTools: McpToolDefinition[];
   storageMode: "supabase" | "local";
-  geminiApiKey: string;
-  onSaveGeminiApiKey: (key: string) => void;
   onUpsertServer: (server: ExternalMcpServerConfig) => Promise<void>;
   onDeleteServer: (serverId: string) => Promise<void>;
   onTestServer: (server: ExternalMcpServerConfig) => Promise<void>;
@@ -50,8 +48,6 @@ export function McpHubView({
   serverStates,
   builtinTools,
   storageMode,
-  geminiApiKey,
-  onSaveGeminiApiKey,
   onUpsertServer,
   onDeleteServer,
   onTestServer,
@@ -59,14 +55,12 @@ export function McpHubView({
   onShowToast,
 }: McpHubViewProps) {
   const [formOpen, setFormOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [transport, setTransport] = useState<McpTransportType>("http");
   const [headersText, setHeadersText] = useState("");
   const [requireConfirmation, setRequireConfirmation] = useState(false);
-  const [keyDraft, setKeyDraft] = useState(geminiApiKey);
   const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
   const [toolTestOutput, setToolTestOutput] = useState<Record<string, string>>({});
   const [toolTestArgs, setToolTestArgs] = useState<Record<string, string>>({});
@@ -231,43 +225,6 @@ export function McpHubView({
               onClick={() => onTryPrompt("幫我拆解作業系統期末報告的步驟")}
             >
               🧩 拆解作業系統期末報告（外部 MCP）
-            </button>
-          </div>
-        )}
-      </section>
-
-      <section className="mcp-section-card">
-        <div className="mcp-section-head">
-          <div>
-            <h3>進階設定：Gemini API Key（選填）</h3>
-            <p>不填也能正常使用全部 MCP 工具；若填入 Gemini API Key，AI 管家會改用 Gemini 2.5 進行更自由的自然語言對話。</p>
-          </div>
-          <button
-            type="button"
-            className="button secondary"
-            onClick={() => setAdvancedOpen((prev) => !prev)}
-          >
-            {advancedOpen ? "收合設定" : "展開設定"}
-          </button>
-        </div>
-        {advancedOpen && (
-          <div className="mcp-key-row">
-            <input
-              type="password"
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-              placeholder="輸入 Gemini API Key（AIza...，留空則使用伺服器預設）"
-              aria-label="Gemini API Key"
-            />
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => {
-                onSaveGeminiApiKey(keyDraft.trim());
-                onShowToast(keyDraft.trim() ? "已儲存自訂 Gemini API Key" : "已清除自訂 Key，將使用伺服器預設");
-              }}
-            >
-              儲存金鑰
             </button>
           </div>
         )}

@@ -223,6 +223,39 @@ export async function runButlerWithMcp(options: {
     };
   }
 
+  if (/有什麼行程|有什麼安排|行程表|課表|查.*行程|看.*行程|行事曆有|今天要幹嘛|明天要幹嘛/.test(text) && hasTool("list_events")) {
+    let dateKeys: string[] | undefined;
+    if (/今天|今日/.test(text)) {
+      dateKeys = [getDateKey(now)];
+    } else if (/明天/.test(text)) {
+      const t = new Date(now);
+      t.setDate(t.getDate() + 1);
+      dateKeys = [getDateKey(t)];
+    } else if (/下週|下周/.test(text)) {
+      const nextMonday = shiftCalendarDate(now, "week", 1);
+      const day = nextMonday.getDay();
+      const offsetToMonday = day === 0 ? -6 : 1 - day;
+      nextMonday.setDate(nextMonday.getDate() + offsetToMonday);
+      dateKeys = Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(nextMonday);
+        d.setDate(nextMonday.getDate() + i);
+        return getDateKey(d);
+      });
+    } else if (/本週|這週|本周|這周/.test(text)) {
+      dateKeys = options.viewDateKeys;
+    }
+
+    const { result, record } = await options.mcpClient.callTool("list_events", {
+      ...(dateKeys ? { dateKeys } : {}),
+    });
+    toolRecords.push(record);
+    return {
+      reply: formatReplyWithPersona(result.content[0]?.text ?? "", persona),
+      discoveredTools,
+      toolRecords,
+    };
+  }
+
   const isFollowUp = Boolean(options.lastAvailabilityQuery) && isAvailabilityFollowUp(text);
   if ((isAvailabilityQuestion(text) || isFollowUp) && hasTool("find_available_slots")) {
     const needsGroup = isFollowUp

@@ -105,6 +105,35 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     expect(monday).toMatchObject({ start: 19, end: 20 });
   });
 
+  it("supports '刪除所有' and listing events via MCP list_events", async () => {
+    const server = createRiriMcpServer();
+    const client = new McpClient(
+      new InProcessMcpTransport(server, () => ({
+        now,
+        events: [
+          { id: "e1", title: "作業系統：第 1 章", category: "學習", date: "2026-12-16", start: 10, end: 12 },
+          { id: "e2", title: "專案週會", category: "工作", date: "2026-12-17", start: 14, end: 15 },
+        ],
+      })),
+    );
+
+    const delAll = await runButlerWithMcp({
+      text: "刪除所有",
+      mcpClient: client,
+      now,
+    });
+    expect(delAll.toolRecords[0].toolName).toBe("find_events_to_delete");
+    expect(delAll.deleteCandidates).toHaveLength(2);
+
+    const listRes = await runButlerWithMcp({
+      text: "我下週有什麼行程？",
+      mcpClient: client,
+      now,
+    });
+    expect(listRes.toolRecords[0].toolName).toBe("list_events");
+    expect(listRes.reply).toContain("作業系統：第 1 章");
+  });
+
   it("normalizes and formats replies according to custom AI persona", () => {
     const persona = normalizePersona({
       name: "嚴師管家",

@@ -371,5 +371,38 @@ export function createRiriMcpServer() {
     },
   );
 
+  server.registerTool(
+    {
+      name: "list_events",
+      description: "查詢使用者目前行事曆上的行程，可依日期範圍或關鍵字篩選。",
+      inputSchema: {
+        type: "object",
+        properties: {
+          dateKeys: { type: "array", items: { type: "string" }, description: "要篩選的日期陣列（YYYY-MM-DD）" },
+          keyword: { type: "string", description: "標題或類別關鍵字" },
+        },
+      },
+    },
+    (args, context) => {
+      const dateKeys = Array.isArray(args.dateKeys) ? args.dateKeys.map(String) : null;
+      const keyword = typeof args.keyword === "string" ? args.keyword.trim() : "";
+      const events = (context.events ?? [])
+        .filter((item) => !item.masked)
+        .filter((item) => !dateKeys || dateKeys.length === 0 || dateKeys.includes(item.date))
+        .filter((item) => !keyword || item.title.includes(keyword) || (item.category?.includes(keyword) ?? false))
+        .sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
+
+      const formatHour = (h: number) => {
+        const mins = Math.round(h * 60);
+        return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+      };
+      const summary = events.length === 0
+        ? "這個範圍內目前沒有任何行程。"
+        : `共有 ${events.length} 個行程：${events.slice(0, 8).map((e) => `${e.date} ${formatHour(e.start)}–${formatHour(e.end)}「${e.title}」`).join("、")}${events.length > 8 ? `…等 ${events.length} 筆` : ""}。`;
+
+      return okResult(summary, { events });
+    },
+  );
+
   return server;
 }

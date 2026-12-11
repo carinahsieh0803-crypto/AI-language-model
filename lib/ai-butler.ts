@@ -340,12 +340,14 @@ export function isDeleteRequest(input: string) {
 }
 
 // 依句子裡的名稱、日期、時段找出可能要刪除的行程（只找候選，不直接刪除）
-export function findEventsToDelete<T extends { title: string; date: string; start: number }>(
+export function findEventsToDelete<T extends { title: string; date: string; start: number; category?: string }>(
   input: string,
   items: T[],
   now = new Date(),
 ): T[] {
-  const dated = extractDate(input.normalize("NFKC"), now);
+  const normalized = input.normalize("NFKC");
+  const matchAll = /所有|全部/.test(normalized);
+  const dated = extractDate(normalized, now);
   let rest = dated.rest;
   const period = rest.match(/凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/)?.[0];
   if (period) rest = rest.replace(period, " ");
@@ -353,14 +355,17 @@ export function findEventsToDelete<T extends { title: string; date: string; star
     .replace(/刪除|刪掉|刪了|移除|取消|隱藏|自己|幫我|幫忙|請|麻煩|可以|我想要|我想|我要|我的|個人|小組|行事曆|行程|安排|裡面|裡的|裡|中的|所有|全部|那個|這個|一下|在|把|將|從|的|吧|嗎|[\s,。.!?、]/g, "")
     .trim();
   const window = periodWindow(period);
-  if (!keyword && !dated.when.dates && !window) return [];
+  if (!matchAll && !keyword && !dated.when.dates && !window) return [];
 
   const todayKey = getDateKey(now);
   return items
     .filter((item) => {
-      // 「小組釣魚」也能用「釣魚」找到；句子裡有多餘的字也不影響
+      if (!keyword) return true;
+      // 「小組釣魚」也能用「釣魚」找到；句子裡有多餘的字也不影響；亦支援比對類別名稱
       const name = item.title.replace(/小組/g, "") || item.title;
-      return !keyword || input.includes(name) || item.title.includes(keyword);
+      return input.includes(name)
+        || item.title.includes(keyword)
+        || (item.category ? item.category.includes(keyword) : false);
     })
     .filter((item) => !dated.when.dates || dated.when.dates.includes(item.date))
     .filter((item) => !window || (item.start >= window.start && item.start < window.end))
