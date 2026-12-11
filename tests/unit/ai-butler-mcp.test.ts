@@ -134,6 +134,90 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     expect(listRes.reply).toContain("作業系統：第 1 章");
   });
 
+  it("verifies all advertised AI Butler + MCP features work end-to-end", async () => {
+    const fridayNow = new Date(2026, 11, 11, 15, 0); // 2026-12-11 (週五)
+    const server = createRiriMcpServer();
+    const studySessions: StudySession[] = [
+      { id: "s1", title: "作業系統：第 1 章", category: "學習", dateKey: "2026-12-16", start: 10, end: 12, locked: true },
+    ];
+    const client = new McpClient(
+      new InProcessMcpTransport(server, () => ({
+        now: fridayNow,
+        viewDateKeys: [
+          "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10",
+          "2026-12-11", "2026-12-12", "2026-12-13",
+        ],
+        events: [
+          { id: "s1", title: "作業系統：第 1 章", category: "學習", date: "2026-12-16", start: 10, end: 12 },
+          { id: "e1", title: "團隊週會", category: "工作", date: "2026-12-11", start: 16, end: 17 },
+        ],
+        studySessions,
+        completedStudyIds: [],
+      })),
+    );
+
+    // 1. 取消下週三的讀書。（下週三是 2026-12-16，應透過學習類別同義詞找到「作業系統：第 1 章」）
+    const cancelWedStudy = await runButlerWithMcp({
+      text: "取消下週三的讀書。",
+      mcpClient: client,
+      now: fridayNow,
+    });
+    expect(cancelWedStudy.toolRecords[0].toolName).toBe("find_events_to_delete");
+    expect(cancelWedStudy.deleteCandidates).toHaveLength(1);
+    expect(cancelWedStudy.deleteCandidates?.[0].id).toBe("s1");
+
+    // 2. 爸媽模式範圍列舉讀書計畫
+    const calcPlan = await runButlerWithMcp({
+      text: "12/20 考微積分，範圍有極限、微分、積分，用爸媽模式排讀書計畫",
+      mcpClient: client,
+      now: fridayNow,
+    });
+    expect(calcPlan.toolRecords[0].toolName).toBe("create_study_plan");
+    expect(calcPlan.proposals).toHaveLength(4); // 3 topics + 總複習
+
+    // 3. 一般多任務排程
+    const multiTask = await runButlerWithMcp({
+      text: "幫我下週三下午排 2 小時複習微積分，晚上排 1 小時打電動",
+      mcpClient: client,
+      now: fridayNow,
+    });
+    expect(multiTask.toolRecords[0].toolName).toBe("schedule_tasks");
+    expect(multiTask.proposals).toHaveLength(2);
+
+    // 4. 指定時間區間排程
+    const reportTask = await runButlerWithMcp({
+      text: "明天 3 點到 5 點寫報告",
+      mcpClient: client,
+      now: fridayNow,
+    });
+    expect(reportTask.proposals?.[0]).toMatchObject({ date: "2026-12-12", start: 15, end: 17 });
+
+    // 5. 查詢空檔、今日行程、讀書進度、日期
+    const avail = await runButlerWithMcp({
+      text: "這週什麼時候有 2 小時空檔？",
+      mcpClient: client,
+      now: fridayNow,
+      viewDateKeys: [
+        "2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10",
+        "2026-12-11", "2026-12-12", "2026-12-13",
+      ],
+    });
+    expect(avail.toolRecords[0].toolName).toBe("find_available_slots");
+    expect(avail.availabilityResult?.slots.length).toBeGreaterThan(0);
+
+    const todayEvents = await runButlerWithMcp({ text: "今天要幹嘛？", mcpClient: client, now: fridayNow });
+    expect(todayEvents.toolRecords[0].toolName).toBe("list_events");
+    expect(todayEvents.reply).toContain("團隊週會");
+
+    const progress = await runButlerWithMcp({ text: "我的讀書進度如何？", mcpClient: client, now: fridayNow });
+    expect(progress.toolRecords[0].toolName).toBe("analyze_study_progress");
+    expect(progress.reply).toContain("0 / 2 小時");
+
+    const todayDate = await runButlerWithMcp({ text: "今天幾月幾號？", mcpClient: client, now: fridayNow });
+    expect(todayDate.toolRecords[0].toolName).toBe("get_current_date");
+    expect(todayDate.reply).toContain("12");
+  });
+
   it("normalizes and formats replies according to custom AI persona", () => {
     const persona = normalizePersona({
       name: "嚴師管家",

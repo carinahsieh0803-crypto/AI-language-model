@@ -146,7 +146,7 @@ export function parseAvailabilityDuration(input: string) {
 export function isAvailabilityQuestion(input: string) {
   return /還有|有哪些|哪些|哪一些|什麼時候|何時/.test(input)
     && /時間|時段|空檔/.test(input)
-    && /安排|小組|大家|成員|空閒|有空|開會|時間/.test(input);
+    && /安排|小組|大家|成員|空閒|有空|空檔|開會|時間/.test(input);
 }
 
 export function isAvailabilityFollowUp(input: string) {

@@ -352,20 +352,26 @@ export function findEventsToDelete<T extends { title: string; date: string; star
   const period = rest.match(/凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/)?.[0];
   if (period) rest = rest.replace(period, " ");
   const keyword = rest
-    .replace(/刪除|刪掉|刪了|移除|取消|隱藏|自己|幫我|幫忙|請|麻煩|可以|我想要|我想|我要|我的|個人|小組|行事曆|行程|安排|裡面|裡的|裡|中的|所有|全部|那個|這個|一下|在|把|將|從|的|吧|嗎|[\s,。.!?、]/g, "")
+    .replace(/刪除|刪掉|刪了|移除|取消|隱藏|自己|幫我|幫忙|請|麻煩|可以|我想要|我想|我要|我的|個人|小組|行事曆|行程|安排|裡面|裡的|裡|中的|所有|全部|那個|這個|一下|在|把|將|從|的|吧|嗎|[\s,。.!?！？、]/g, "")
     .trim();
   const window = periodWindow(period);
   if (!matchAll && !keyword && !dated.when.dates && !window) return [];
 
+  const studySynonyms = /^(?:讀書|念書|唸書|看書|自習|複習|學習)$/;
+  const funSynonyms = /^(?:娛樂|遊戲|休息|玩)$/;
   const todayKey = getDateKey(now);
   return items
     .filter((item) => {
       if (!keyword) return true;
-      // 「小組釣魚」也能用「釣魚」找到；句子裡有多餘的字也不影響；亦支援比對類別名稱
+      // 「小組釣魚」也能用「釣魚」找到；句子裡有多餘的字也不影響；亦支援比對類別名稱與常見同義詞
       const name = item.title.replace(/小組/g, "") || item.title;
-      return input.includes(name)
-        || item.title.includes(keyword)
-        || (item.category ? item.category.includes(keyword) : false);
+      if (input.includes(name) || item.title.includes(keyword)) return true;
+      if (item.category) {
+        if (item.category.includes(keyword)) return true;
+        if (studySynonyms.test(keyword) && item.category === "學習") return true;
+        if (funSynonyms.test(keyword) && item.category === "娛樂") return true;
+      }
+      return false;
     })
     .filter((item) => !dated.when.dates || dated.when.dates.includes(item.date))
     .filter((item) => !window || (item.start >= window.start && item.start < window.end))

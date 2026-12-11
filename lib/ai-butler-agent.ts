@@ -116,10 +116,13 @@ export function parseStudyPlanInstruction(
   const chapterMatch = normalized.match(/(?:總共|共|有)?\s*(\d+|[一二兩三四五六七八九十]+)\s*章/);
   const chapterCount = chapterMatch ? parseSimpleCount(chapterMatch[1]) : 0;
 
-  // 嘗試擷取明確列出的主題（例如「範圍有微積分、線代」）
-  const topicListMatch = normalized.match(/(?:章節|主題|範圍)(?:有|是|包含|為)?[:：]?\s*([^，,。;]+(?:[、,，][^，,。;]+)+)/);
+  // 嘗試擷取明確列出的主題（例如「範圍有極限、微分、積分」）
+  const topicListMatch = normalized.match(/(?:章節|主題|範圍)(?:有|是|包含|為)?[:：]?\s*([^。;]+?)(?=[，,](?:\s*(?:用|以|採|幫我|請|安排|排|每次))|[。;]|$)/);
   const topics = topicListMatch
-    ? topicListMatch[1].split(/[、,，]/).map((s) => s.trim()).filter(Boolean)
+    ? topicListMatch[1]
+      .split(/[、,，]/)
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && !/^(?:用|以|採).*(?:模式|排)/.test(s) && !/^(?:幫我|安排|排讀書|排複習)/.test(s))
     : [];
 
   // 擷取科目名稱：優先找「考<科目>」
