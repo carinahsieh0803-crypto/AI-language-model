@@ -19,6 +19,7 @@ export type SchedulingProposal = TimeRange & {
   title: string;
   category: string;
   date: string;
+  repeatSeriesId?: string;
   locked?: boolean;
   fixed?: boolean;
 };
@@ -125,7 +126,7 @@ function resolveWindow(text: string, durationHours: number): TimeRange | undefin
 }
 
 export function resolveSchedulingCategory(title: string) {
-  if (/學校|校園|上課|課程|課堂|課文|英文|語文|數學|微積分|物理|化學|生物|歷史|地理|講義|教材|作業|考試|讀書|看書|閱讀|學習|複習|自習|補習|研究|論文|學術|科目|章節/.test(title)) return "學習";
+  if (/學校|校園|上課|課程|課堂|課文|課|英文|語文|數學|微積分|物理|化學|生物|歷史|地理|講義|教材|作業|考試|讀書|看書|閱讀|學習|複習|自習|補習|研究|論文|學術|科目|章節/.test(title)) return "學習";
   if (/工作|上班|公司|職場|專案|報告|會議|開會|簡報|討論|客戶|公務/.test(title)) return "工作";
   return "娛樂";
 }

@@ -30,6 +30,7 @@ export type ButlerProposalItem = {
   date: string;
   start: number;
   end: number;
+  repeatSeriesId?: string;
   locked?: boolean;
   fixed?: boolean;
 };

@@ -87,6 +87,49 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
     });
   });
 
+  it("plans a continuous multi-day request as one identifiable daily series", async () => {
+    const client = new McpClient(new InProcessMcpTransport(createRiriMcpServer(), () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "連續四天每天晚上8點吃飯",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals).toHaveLength(4);
+    expect(result.proposals?.map(({ date }) => date)).toEqual([
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-12",
+    ]);
+    expect(new Set(result.proposals?.map(({ repeatSeriesId }) => repeatSeriesId)).size).toBe(1);
+    expect(result.proposals?.every(({ category, start, end }) => (
+      category === "娛樂" && start === 20 && end === 21
+    ))).toBe(true);
+  });
+
+  it("parses a two-day class request as a study series with a clean title", async () => {
+    const client = new McpClient(new InProcessMcpTransport(createRiriMcpServer(), () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "我要安排兩天的早上11:00的西班牙文課",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals).toHaveLength(2);
+    expect(result.proposals?.map(({ title, category, date, start, end }) => ({
+      title,
+      category,
+      date,
+      start,
+      end,
+    }))).toEqual([
+      { title: "西班牙文課", category: "學習", date: "2026-12-09", start: 11, end: 12 },
+      { title: "西班牙文課", category: "學習", date: "2026-12-10", start: 11, end: 12 },
+    ]);
+    expect(new Set(result.proposals?.map(({ repeatSeriesId }) => repeatSeriesId)).size).toBe(1);
+  });
+
   it("AC-2.1-1 schedules a conversational task on an explicitly dated day", async () => {
     const server = createRiriMcpServer();
     const client = new McpClient(new InProcessMcpTransport(server, () => ({ now })));
@@ -153,6 +196,23 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
       date: "2026-12-13",
       start: 13,
       end: 14,
+    });
+  });
+
+  it("extracts a family meal as the title and categorizes it as entertainment", async () => {
+    const client = new McpClient(new InProcessMcpTransport(createRiriMcpServer(), () => ({ now })));
+    const result = await runButlerWithMcp({
+      text: "12/13 12:00要跟家人吃飯",
+      mcpClient: client,
+      now,
+    });
+
+    expect(result.proposals?.[0]).toMatchObject({
+      title: "跟家人吃飯",
+      category: "娛樂",
+      date: "2026-12-13",
+      start: 12,
+      end: 13,
     });
   });
 

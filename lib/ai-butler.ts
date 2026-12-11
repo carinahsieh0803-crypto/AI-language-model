@@ -79,6 +79,20 @@ function extractDate(input: string, now: Date): { rest: string; when: When; erro
     when.dates = Array.from({ length: 7 }, (_, index) => getDateKey(addDays(monday, weeks * 7 + index)));
   }
 
+  const repeatMatch = rest.match(new RegExp(
+    `(?:(?:連續|連著|接下來|未來)\\s*)?(${COUNT})\\s*天(?!後|前|之後|以後|以前|之前|內|内|之內|以內)`,
+  ));
+  if (repeatMatch) {
+    const days = toNumber(repeatMatch[1] ?? "");
+    if (days > 0) {
+      const start = when.dates?.[0] ? parseDateKey(when.dates[0]) : today;
+      when.deadline = getDateKey(addDays(start, days));
+      when.dates = undefined;
+      when.repeatDaily = true;
+      rest = rest.replace(repeatMatch[0], " ").replace(/^\s*(?:起|開始)/, " ");
+    }
+  }
+
   if (when.dates) {
     rest = rest.replace(new RegExp(`(?:下下|下個|下|這個|這|本)?(?:週|周|星期|禮拜)[${WEEKDAYS}](?!末)`, "g"), " ");
   }
@@ -120,7 +134,7 @@ function parseSegment(segment: string, now: Date, inherited: When) {
   const when: When = { ...dated.when };
   const repeatDaily = /每天|每日|天天/.test(rest);
   if (repeatDaily) rest = rest.replace(/每天|每日|天天/g, " ");
-  when.repeatDaily = repeatDaily || inherited.repeatDaily;
+  when.repeatDaily = repeatDaily || when.repeatDaily || inherited.repeatDaily;
 
   const periodMatch = rest.match(/凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/);
   if (periodMatch) {
@@ -403,6 +417,9 @@ export function planFromMessage(
           itemIndex: parsed.itemCount === undefined ? null : itemIndex,
         };
       });
+    const repeatSeriesId = when.repeatDaily && parsed.itemCount === undefined
+      ? `repeat-${proposals.length}`
+      : undefined;
     for (const placement of placements) {
       const { candidateDates, itemIndex } = placement;
       const busy = Object.fromEntries(candidateDates.map((key) => {
@@ -456,7 +473,11 @@ export function planFromMessage(
       }
 
       const proposal = result[0];
-      segmentProposals.push(parsed.fixed ? { ...proposal, locked: true, fixed: true } : proposal);
+      segmentProposals.push({
+        ...proposal,
+        ...(repeatSeriesId ? { repeatSeriesId } : {}),
+        ...(parsed.fixed ? { locked: true, fixed: true } : {}),
+      });
       extraBusy.set(proposal.date, [
         ...(extraBusy.get(proposal.date) ?? []),
         { start: proposal.start, end: proposal.end },

@@ -203,6 +203,80 @@ test("AC-2.1-1 creates an exam study plan from a conversational request", async 
   await expect(page.getByRole("button", { name: /作業系統：第 1 章/ }).first()).toBeVisible();
 });
 
+test("offers nearby alternatives and an editable replacement for a conflicting request", async ({ page }) => {
+  const date = dateInNextWeek(1);
+  const [, month, day] = date.split("-");
+  const suffix = Date.now();
+  const title = `existing-conflict-${suffix}`;
+  const replacementTitle = `跟家人吃飯 replacement-${suffix}`;
+  await showNextWeek(page);
+  await page.getByRole("button", { name: "新增行程" }).click();
+  await page.getByLabel("行程標題").fill(title);
+  await page.getByLabel("日期").fill(date);
+  await page.getByLabel("開始時間").fill("12:00");
+  await page.getByLabel("結束時間").fill("13:00");
+  await page.getByRole("button", { name: "儲存行程" }).click();
+
+  await page.getByRole("textbox", { name: "輸入排程需求" }).fill(
+    `${Number(month)}/${Number(day)} 12:00要${replacementTitle}`,
+  );
+  await page.getByRole("button", { name: "送出訊息" }).click();
+  const conflict = page.locator(".proposal-card").filter({ hasText: "時段已有安排" });
+  await expect(conflict).toContainText(title);
+  const alternatives = conflict.locator("table").nth(1).locator("tbody tr");
+  await expect(alternatives.first()).toBeVisible();
+  expect(await alternatives.count()).toBeLessThanOrEqual(6);
+  await conflict.getByRole("button", { name: "仍然要改" }).click();
+
+  const proposal = page.locator(".proposal-card").filter({ hasText: "排程提案" });
+  await expect(proposal.locator(".proposal-summary-table tbody tr")).toHaveCount(1);
+  await expect(proposal.getByLabel("提案標題")).toHaveValue(replacementTitle);
+  await expect(proposal.getByLabel("提案日期")).toHaveValue(date);
+  await expect(proposal.getByLabel("提案類別")).toHaveValue("娛樂");
+  await expect(proposal.getByLabel("提案開始時間")).toHaveValue("12:00");
+  await proposal.getByLabel("提案標題").fill(`${replacementTitle} 已調整`);
+  const savedTitle = `${replacementTitle} 已調整`;
+  await proposal.getByRole("button", { name: "確認排程" }).click();
+  await expect(page.getByRole("button", { name: new RegExp(title) })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: new RegExp(savedTitle) })).toHaveCount(1);
+
+  await page.getByRole("button", { name: new RegExp(savedTitle) }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "刪除行程" }).click();
+});
+
+test("aggregates continuous schedules of any length into an editable date range", async ({ page }) => {
+  const endDate = dateAfterDays(4);
+  await page.getByRole("textbox", { name: "輸入排程需求" }).fill(
+    "連續四天每天晚上11點吃飯",
+  );
+  await page.getByRole("button", { name: "送出訊息" }).click();
+
+  const proposal = page.locator(".proposal-card").filter({ hasText: "排程提案" });
+  await expect(proposal.locator(".proposal-summary-table tbody tr")).toHaveCount(1);
+  await expect(proposal.locator(".proposal-row")).toHaveCount(1);
+  await expect(proposal.getByLabel("提案開始日期")).toHaveValue(dateAfterDays(0));
+  await expect(proposal.getByLabel("提案結束日期")).toHaveValue(dateAfterDays(3));
+  await proposal.getByLabel("提案結束日期").fill(endDate);
+  await expect(proposal.getByLabel("提案結束日期")).toHaveValue(endDate);
+  await expect(proposal.getByRole("button", { name: "確認排程" })).toBeVisible();
+  await proposal.getByRole("button", { name: "取消", exact: true }).click();
+});
+
+test("uses a date range editor for a three-day schedule", async ({ page }) => {
+  await page.getByRole("textbox", { name: "輸入排程需求" }).fill(
+    "連續三天每天晚上11點吃飯",
+  );
+  await page.getByRole("button", { name: "送出訊息" }).click();
+
+  const proposal = page.locator(".proposal-card").filter({ hasText: "排程提案" });
+  await expect(proposal.locator(".proposal-summary-table tbody tr")).toHaveCount(1);
+  await expect(proposal.locator(".proposal-row")).toHaveCount(1);
+  await expect(proposal.getByLabel("提案開始日期")).toHaveValue(dateAfterDays(0));
+  await expect(proposal.getByLabel("提案結束日期")).toHaveValue(dateAfterDays(2));
+  await proposal.getByRole("button", { name: "取消", exact: true }).click();
+});
+
 test("AC-2.1-1 creates one editable proposal row per requested lesson", async ({ page }) => {
   await page.getByRole("textbox", { name: "輸入排程需求" }).fill(
     "我要讀八課課文幫我排時間 一週內讀完",
@@ -283,6 +357,7 @@ test("AC-4.2-5 lists personal available slots on separate lines", async ({ page 
 
   const reply = page.locator(".chat-assistant").last();
   await expect(reply).toContainText("•");
+  await expect(reply).toContainText(/\d{4}年\d{1,2}月\d{1,2}日/);
   const lines = (await reply.innerText()).split("\n");
   expect(lines.filter((line) => line.trimStart().startsWith("•")).length).toBeGreaterThan(1);
 });
