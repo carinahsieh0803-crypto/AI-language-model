@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "日日｜把時間留給重要的事",
+  title: "萬應室|Room of Requirement",
   description: "個人行程規劃與小組共享行事曆",
 };
 

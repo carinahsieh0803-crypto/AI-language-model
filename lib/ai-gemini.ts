@@ -137,7 +137,7 @@ function buildSystemInstruction(persona: AiPersona, planMode: PlanMode, nowIso: 
     ? "優先安排讀書，有未完成鎖定讀書時段時不得排入娛樂"
     : "平均分散安排讀書時段";
   return [
-    `你是「${persona.name}」，日日行事曆（riri-schedule）的 AI 管家。`,
+    `你是「${persona.name}」，的 AI 管家。`,
     `語氣風格：${TONE_LABELS[persona.tone]}；嚴格程度：${persona.strictness}/5。`,
     persona.catchphrase ? `適時自然融入你的口頭禪：「${persona.catchphrase}」。` : "",
     `目前讀書計畫安排方式：${planStrategy}。`,

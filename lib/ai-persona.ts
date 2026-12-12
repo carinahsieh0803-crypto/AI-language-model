@@ -26,9 +26,9 @@ export const TONE_LABELS: Record<PersonaTone, string> = {
 };
 
 export const DEFAULT_AI_PERSONA: AiPersona = {
-  name: "日日管家",
+  name: "管家",
   tone: "warm",
-  catchphrase: "日日進步一點點！",
+  catchphrase: "每天進步一點點！",
   strictness: 3,
 };
 
