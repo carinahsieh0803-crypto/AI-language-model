@@ -87,7 +87,7 @@ type AssistantScope = "personal" | "group";
 type Proposal = Omit<ScheduleItem, "id"> & { repeatSeriesId?: string; locked?: boolean };
 type RescheduleMove = { item: ScheduleItem; date: string; start: number; end: number };
 type PendingReschedule = { movements: RescheduleMove[]; signature: string };
-type LongRepeatSeries = { id: string; indices: number[]; items: Proposal[] };
+type LongRepeatSeries = { id: string; indices: number[]; items: Proposal[]; start: number; end: number };
 type PendingSlotConflict = {
   preferred: Proposal[];
   conflicts: ScheduleItem[];
@@ -991,7 +991,7 @@ export default function Home() {
         groups.find((group) => group.id === suggestion.groupId),
       )
       : [calendarItems
-        .filter((item) => item.date === suggestion.date && !item.masked)
+        .filter((item) => item.date === suggestion.date && !item.masked && !(item.group && hiddenIds.includes(item.id)))
         .map(({ start, end }) => ({ start, end }))];
     return existingRanges.some((ranges) => hasTimeConflict(
       { start: suggestion.start, end: suggestion.end },
@@ -1000,11 +1000,12 @@ export default function Home() {
   }
   const groupBusyRangesByDay = weekDates.map((date) => getGroupBusyRanges(getDateKey(date)));
   const visibleItems = calendarItems.filter((item) => {
+    if (item.group && hiddenIds.includes(item.id)) return false;
     if (mode === "group") {
       return item.groupId === activeGroup?.id && (item.group || item.masked);
     }
     if (item.masked) return false;
-    if (item.group) return !hiddenIds.includes(item.id) && groups.some((group) => group.id === item.groupId);
+    if (item.group) return groups.some((group) => group.id === item.groupId);
     return visibleCategories.includes(item.category);
   });
 
@@ -1613,7 +1614,7 @@ export default function Home() {
 
   function toProposals(items: { title: string; category: string; date: string; start: number; end: number; repeatSeriesId?: string; locked?: boolean; fixed?: boolean }[]): Proposal[] {
     const isGroupMode = mode === "group";
-    return items.map((item) => ({
+    const mapped: Proposal[] = items.map((item) => ({
       ...item,
       category: isGroupMode ? "小組行程"
         : categories.some((entry) => entry.name === item.category) ? item.category : categories[0]?.name ?? item.category,
@@ -1621,6 +1622,40 @@ export default function Home() {
       groupId: isGroupMode ? activeGroup?.id : undefined,
       locked: item.locked,
     }));
+
+    // 若沒有 repeatSeriesId，將同標題且連續多天的提案自動歸為同一系列，方便用起訖日期表單一次檢視與調整
+    const buckets = new Map<string, { index: number; date: string }[]>();
+    mapped.forEach((item, index) => {
+      if (item.repeatSeriesId || !item.date) return;
+      const key = `${item.title}\0${item.category}\0${item.groupId ?? ""}`;
+      const list = buckets.get(key) ?? [];
+      list.push({ index, date: item.date });
+      buckets.set(key, list);
+    });
+    let autoSeriesIndex = 0;
+    for (const list of buckets.values()) {
+      if (list.length < 2) continue;
+      const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date));
+      let runStart = 0;
+      for (let i = 1; i <= sorted.length; i += 1) {
+        let isConsecutive = false;
+        if (i < sorted.length) {
+          const expected = new Date(parseDateKey(sorted[i - 1].date));
+          expected.setDate(expected.getDate() + 1);
+          isConsecutive = getDateKey(expected) === sorted[i].date;
+        }
+        if (!isConsecutive) {
+          if (i - runStart >= 2) {
+            const seriesId = `auto-series-${autoSeriesIndex++}`;
+            for (let j = runStart; j < i; j += 1) {
+              mapped[sorted[j].index] = { ...mapped[sorted[j].index], repeatSeriesId: seriesId };
+            }
+          }
+          runStart = i;
+        }
+      }
+    }
+    return mapped;
   }
 
   function suggestAnother() {
@@ -1646,6 +1681,27 @@ export default function Home() {
     )) ?? null);
   }
 
+  function getSeriesRepresentativeTime(items: Proposal[]) {
+    const counts = new Map<string, { count: number; lastIndex: number; start: number; end: number }>();
+    items.forEach((item, index) => {
+      const key = `${item.start}-${item.end}`;
+      const prev = counts.get(key);
+      counts.set(key, {
+        count: (prev?.count ?? 0) + 1,
+        lastIndex: index,
+        start: item.start,
+        end: item.end,
+      });
+    });
+    let best = { count: 0, lastIndex: -1, start: items[0].start, end: items[0].end };
+    for (const entry of counts.values()) {
+      if (entry.count > best.count || (entry.count === best.count && entry.lastIndex > best.lastIndex)) {
+        best = entry;
+      }
+    }
+    return { start: best.start, end: best.end };
+  }
+
   function getLongRepeatSeries(items: Proposal[]) {
     const candidates = new Map<string, { indices: number[]; items: Proposal[] }>();
     items.forEach((item, index) => {
@@ -1658,6 +1714,7 @@ export default function Home() {
 
     const groups = new Map<string, LongRepeatSeries>();
     for (const [id, candidate] of candidates) {
+      if (candidate.items.length < 2) continue;
       const ordered = candidate.items
         .map((item, index) => ({ item, index: candidate.indices[index] }))
         .sort((left, right) => left.item.date.localeCompare(right.item.date));
@@ -1667,17 +1724,19 @@ export default function Home() {
         expected.setDate(expected.getDate() + index);
         return getDateKey(expected) === item.date;
       });
-      const sameSchedule = ordered.every(({ item }) => (
+      const sameIdentity = ordered.every(({ item }) => (
         item.title === ordered[0].item.title
         && item.category === ordered[0].item.category
-        && item.start === ordered[0].item.start
-        && item.end === ordered[0].item.end
       ));
-      if (!consecutive || !sameSchedule) continue;
+      if (!consecutive || !sameIdentity) continue;
+      const orderedItems = ordered.map(({ item }) => item);
+      const repTime = getSeriesRepresentativeTime(orderedItems);
       groups.set(id, {
         id,
         indices: ordered.map(({ index }) => index),
-        items: ordered.map(({ item }) => item),
+        items: orderedItems,
+        start: repTime.start,
+        end: repTime.end,
       });
     }
     return groups;
@@ -1702,9 +1761,11 @@ export default function Home() {
     }
     setProposal((current) => {
       if (!current) return null;
-      const base = current.find((item) => item.repeatSeriesId === seriesId);
+      const seriesItems = current.filter((item) => item.repeatSeriesId === seriesId);
+      const base = seriesItems[0];
       if (!base) return current;
-      const updated = dates.map((date) => ({ ...base, date }));
+      const repTime = getSeriesRepresentativeTime(seriesItems);
+      const updated = dates.map((date) => ({ ...base, start: repTime.start, end: repTime.end, date }));
       return [...current.filter((item) => item.repeatSeriesId !== seriesId), ...updated]
         .sort((left, right) => left.date.localeCompare(right.date) || left.start - right.start);
     });
@@ -1725,7 +1786,7 @@ export default function Home() {
     const conflicts = new Map<string, ScheduleItem>();
     for (const suggestion of items) {
       for (const item of calendarItems) {
-        if (item.date === suggestion.date && !item.masked
+        if (item.date === suggestion.date && !item.masked && !(item.group && hiddenIds.includes(item.id))
           && hasTimeConflict(suggestion, [{ start: item.start, end: item.end }])) {
           conflicts.set(item.id, item);
         }
@@ -1766,7 +1827,7 @@ export default function Home() {
         const busy = mode === "group"
           ? getGroupBusyRanges(dateKey, activeGroup).flat()
           : calendarItems
-            .filter((entry) => entry.date === dateKey && !entry.masked)
+            .filter((entry) => entry.date === dateKey && !entry.masked && !(entry.group && hiddenIds.includes(entry.id)))
             .map(({ start, end }) => ({ start, end }));
         const otherProposals = preferred
           .filter((_, index) => index !== proposalIndex)
@@ -2210,24 +2271,21 @@ export default function Home() {
     }
   }
 
-  function hideFromPersonal(item: ScheduleItem) {
-    saveHidden([...new Set([...hiddenIds, item.id])]);
-    setDeleteCandidates((current) => {
-      const left = current?.filter((entry) => entry.id !== item.id) ?? [];
-      return left.length ? left : null;
-    });
-    showToast(t("toast.hiddenForMe"));
-  }
-
   async function removeItem(item: ScheduleItem) {
     const when = `${dateLabel(parseDateKey(item.date))} ${formatTime(item.start)}`;
     const lockWarning = lockedIds.includes(item.id) ? t("confirm.lockedWarn") : "";
     const warning = item.group ? t("confirm.groupWarn") : lockWarning;
     if (!window.confirm(t("confirm.deleteItem", { title: item.title, when, warning }))) return;
-    const { data, error } = await supabase.from(item.group ? "app_group_events" : "events").delete().eq("id", item.id).select("id");
-    if (error || !data?.length) {
-      showToast(t("toast.deleteFail", { msg: error?.message ?? (item.group ? t("common.onlyCreatorDelete") : t("common.noDeletePerm")) }));
-      return;
+    if (item.group) {
+      // 小組行程只從個人檢視中移除，不刪除資料庫的共同行程，讓其他成員的行程保持完整
+      saveHidden([...new Set([...hiddenIds, item.id])]);
+    } else {
+      const { data, error } = await supabase.from("events").delete().eq("id", item.id).select("id");
+      if (error || !data?.length) {
+        showToast(t("toast.deleteFail", { msg: error?.message ?? t("common.noDeletePerm") }));
+        return;
+      }
+      setUserItems((current) => current.filter((entry) => entry.id !== item.id));
     }
     if (lockedIds.includes(item.id)) {
       const nextLocked = lockedIds.filter((id) => id !== item.id);
@@ -2241,12 +2299,11 @@ export default function Home() {
     if (fixedIds.includes(item.id)) {
       saveFixedIds(fixedIds.filter((id) => id !== item.id));
     }
-    setUserItems((current) => current.filter((entry) => entry.id !== item.id));
     setDeleteCandidates((current) => {
       const left = current?.filter((entry) => entry.id !== item.id) ?? [];
       return left.length ? left : null;
     });
-    showToast(t("toast.itemDeleted", { title: item.title }));
+    showToast(item.group ? t("toast.hiddenForMe") : t("toast.itemDeleted", { title: item.title }));
   }
 
   async function removeAllCandidates() {
@@ -2262,7 +2319,8 @@ export default function Home() {
 
     const personalIds = deleteCandidates.filter((item) => !item.group).map((item) => item.id);
     const groupIds = deleteCandidates.filter((item) => item.group).map((item) => item.id);
-    const deletedIds = new Set<string>();
+    const deletedPersonalIds = new Set<string>();
+    const removedIds = new Set<string>();
 
     if (personalIds.length > 0) {
       const { data, error } = await supabase.from("events").delete().in("id", personalIds).select("id");
@@ -2270,24 +2328,23 @@ export default function Home() {
         showToast(t("x.bulkFail", { msg: error.message }));
         return;
       }
-      for (const row of data ?? []) deletedIds.add(row.id);
+      for (const row of data ?? []) {
+        deletedPersonalIds.add(row.id);
+        removedIds.add(row.id);
+      }
     }
 
     if (groupIds.length > 0) {
-      const { data, error } = await supabase.from("app_group_events").delete().in("id", groupIds).select("id");
-      if (error) {
-        showToast(t("x.bulkGroupFail", { msg: error.message }));
-        return;
-      }
-      for (const row of data ?? []) deletedIds.add(row.id);
+      saveHidden([...new Set([...hiddenIds, ...groupIds])]);
+      for (const id of groupIds) removedIds.add(id);
     }
 
-    if (deletedIds.size === 0) {
+    if (removedIds.size === 0) {
       showToast(t("x.bulkNone"));
       return;
     }
 
-    const remainingLocked = lockedIds.filter((id) => !deletedIds.has(id));
+    const remainingLocked = lockedIds.filter((id) => !removedIds.has(id));
     if (remainingLocked.length !== lockedIds.length) {
       setLockedIds(remainingLocked);
       try {
@@ -2296,13 +2353,15 @@ export default function Home() {
         // 忽略無法寫入瀏覽器儲存空間的情況
       }
     }
-    const remainingFixed = fixedIds.filter((id) => !deletedIds.has(id));
+    const remainingFixed = fixedIds.filter((id) => !removedIds.has(id));
     if (remainingFixed.length !== fixedIds.length) saveFixedIds(remainingFixed);
 
-    setUserItems((current) => current.filter((entry) => !deletedIds.has(entry.id)));
-    const remainingCandidates = deleteCandidates.filter((entry) => !deletedIds.has(entry.id));
+    if (deletedPersonalIds.size > 0) {
+      setUserItems((current) => current.filter((entry) => !deletedPersonalIds.has(entry.id)));
+    }
+    const remainingCandidates = deleteCandidates.filter((entry) => !removedIds.has(entry.id));
     setDeleteCandidates(remainingCandidates.length > 0 ? remainingCandidates : null);
-    showToast(t("x.bulkDone", { n: deletedIds.size }));
+    showToast(t("x.bulkDone", { n: removedIds.size }));
   }
 
   function openPersonaPicker() {
@@ -2970,7 +3029,7 @@ export default function Home() {
                           <tr key={`summary-${item.repeatSeriesId ?? index}`}>
                             <td>{dateRange}</td>
                             <td>{item.title}</td>
-                            <td>{formatTime(item.start)}–{formatTime(item.end)}</td>
+                            <td>{formatTime(series ? series.start : item.start)}–{formatTime(series ? series.end : item.end)}</td>
                           </tr>
                         );
                       })}
@@ -3015,8 +3074,8 @@ export default function Home() {
                           </div>
                         )}
                         <div className="proposal-fields">
-                          <input aria-label={t("proposal.startAria")} className="proposal-input" type="time" value={formatTime(item.start)} onChange={(event) => { if (event.target.value) updateProposal(index, { start: timeToHours(event.target.value) }); }} />
-                          <input aria-label={t("proposal.endAria")} className="proposal-input" type="time" value={item.end >= 24 ? "00:00" : formatTime(item.end)} onChange={(event) => { if (event.target.value) updateProposal(index, { end: event.target.value === "00:00" ? 24 : timeToHours(event.target.value) }); }} />
+                          <input aria-label={t("proposal.startAria")} className="proposal-input" type="time" value={formatTime(series ? series.start : item.start)} onChange={(event) => { if (event.target.value) updateProposal(index, { start: timeToHours(event.target.value) }); }} />
+                          <input aria-label={t("proposal.endAria")} className="proposal-input" type="time" value={(series ? series.end : item.end) >= 24 ? "00:00" : formatTime(series ? series.end : item.end)} onChange={(event) => { if (event.target.value) updateProposal(index, { end: event.target.value === "00:00" ? 24 : timeToHours(event.target.value) }); }} />
                         </div>
                         <small>{series ? `${dateWithYearLabel(parseDateKey(first.date))}–${dateWithYearLabel(parseDateKey(last.date))}` : `${dateWithYearLabel(parseDateKey(item.date))}（${weekdayLabel(parseDateKey(item.date))}）`} {conflict ? t("proposal.conflict") : t("proposal.ok")}</small>
                       </div>
@@ -3073,8 +3132,7 @@ export default function Home() {
                     <span className="proposal-color" style={{ backgroundColor: neonColor(item, categories, house) }} />
                     <div><strong>{item.title}</strong><small>{dateLabel(parseDateKey(item.date))}（{weekdayLabel(parseDateKey(item.date))}）{formatTime(item.start)} – {formatTime(item.end)}・{item.group ? t("delete.group", { name: groups.find((group) => group.id === item.groupId)?.name ?? "" }) : catLabel(item.category)}</small></div>
                     <span style={{ display: "grid", gap: 4 }}>
-                      {item.group && !hiddenIds.includes(item.id) && <button type="button" className="button secondary" onClick={() => hideFromPersonal(item)}>{t("delete.hideForMe")}</button>}
-                      <button type="button" className="button secondary danger" style={{ marginRight: 0 }} onClick={() => removeItem(item)}>{item.group ? t("delete.everyone") : t("delete.one")}</button>
+                      <button type="button" className="button secondary danger" style={{ marginRight: 0 }} onClick={() => removeItem(item)}>{t("delete.one")}</button>
                     </span>
                   </div>
                 ))}
