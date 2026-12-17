@@ -676,7 +676,6 @@ export default function Home() {
   const [chosenColors, setChosenColors] = useState<Record<string, string>>({});
   const [commonAvailabilityOpen, setCommonAvailabilityOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState("");
-  const planMode: PlanMode = "chill";
   const [personaStore, setPersonaStore] = useState<PersonaStore>(() => createDefaultPersonaStore());
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
   const [personaDraft, setPersonaDraft] = useState<AiPersona>(DEFAULT_AI_PERSONA);
@@ -686,6 +685,8 @@ export default function Home() {
     () => personaStore.personas.find((p) => p.id === personaStore.activeId) ?? personaStore.personas[0] ?? DEFAULT_AI_PERSONA,
     [personaStore],
   );
+  const isStrictPersona = persona.strictness === 5;
+  const planMode: PlanMode = isStrictPersona ? "parent" : "chill";
   const [mcpRecordsByMode, setMcpRecordsByMode] = useState<Record<AssistantScope, McpExecutionRecord[]>>({
     personal: [],
     group: [],
@@ -1012,13 +1013,14 @@ export default function Home() {
   }
   function hasProposalConflict(suggestion: Proposal) {
     if (isPastSchedule(suggestion.date, suggestion.start)) return true;
+    const movedIds = new Set((proposal ?? []).map((p) => p.sourceEventId).filter((id): id is string => Boolean(id)));
     const existingRanges = suggestion.group
       ? getGroupBusyRanges(
         suggestion.date,
         groups.find((group) => group.id === suggestion.groupId),
       )
       : [calendarItems
-        .filter((item) => item.date === suggestion.date && !item.masked && !(item.group && hiddenIds.includes(item.id)))
+        .filter((item) => item.date === suggestion.date && !item.masked && !movedIds.has(item.id) && !(item.group && hiddenIds.includes(item.id)))
         .map(({ start, end }) => ({ start, end }))];
     return existingRanges.some((ranges) => hasTimeConflict(
       { start: suggestion.start, end: suggestion.end },
@@ -1323,13 +1325,20 @@ export default function Home() {
   function findMoveSourceItem(text: string): ScheduleItem | null {
     const moveHint = extractMoveSourceHint(text);
     if (!moveHint) return null;
+    const coreTitle = moveHint.title.replace(/(?:複習|預習|課程|課|計畫|計劃|活動|行程)+$/g, "").trim();
+    const matchesTitle = (entryTitle: string) => {
+      if (!moveHint.title) return true;
+      if (entryTitle.includes(moveHint.title) || moveHint.title.includes(entryTitle)) return true;
+      if (coreTitle.length >= 2 && (entryTitle.includes(coreTitle) || coreTitle.includes(entryTitle))) return true;
+      return false;
+    };
     return userItems.find((entry) => {
       const inScope = mode === "group"
         ? entry.group && entry.groupId === activeGroup?.id && !hiddenIds.includes(entry.id)
         : !entry.group && !entry.masked;
       return inScope
         && (!moveHint.date || entry.date === moveHint.date)
-        && (!moveHint.title || entry.title.includes(moveHint.title) || moveHint.title.includes(entry.title))
+        && matchesTitle(entry.title)
         && (!moveHint.periodWindow || (entry.end > moveHint.periodWindow.start && entry.start < moveHint.periodWindow.end))
         && (moveHint.start === undefined || Math.abs(entry.start - moveHint.start) < 0.01);
     }) ?? null;
@@ -1410,7 +1419,9 @@ export default function Home() {
       let nextProposals = toProposals(output.proposals);
       let noSlotReply: string | null = null;
 
-      if (matchedSource && nextProposals.length === 1) {
+      if (matchedSource && isStrictPersona && (matchedSource.category === "學習" || resolveSchedulingCategory(matchedSource.title) === "學習")) {
+        noSlotReply = `嚴格模式（5/5）下，原本已安排的學習行程「${matchedSource.title}」無法由管家修改或換時間，請先完成讀書／學習計畫！如需取消請手動刪除原行程。`;
+      } else if (matchedSource && nextProposals.length === 1) {
         const sourceDuration = matchedSource.end - matchedSource.start;
         const busyForDate = (candidateDate: string) => {
           if (mode === "group") {
@@ -1758,6 +1769,20 @@ export default function Home() {
         (record) => record.toolName === "schedule_tasks" && record.isError,
       );
       if (schedulingFailed) {
+        const strictSource = findMoveSourceItem(text);
+        if (strictSource && isStrictPersona && (strictSource.category === "學習" || resolveSchedulingCategory(strictSource.title) === "學習")) {
+          response = {
+            ...response,
+            proposals: undefined,
+            reply: formatReplyWithPersona(
+              `嚴格模式（5/5）下，原本已安排的學習行程「${strictSource.title}」無法由管家修改或換時間，請先完成讀書／學習計畫！如需取消請手動刪除原行程。`,
+              persona,
+              { isError: true },
+            ),
+          };
+          applyButlerOutput(text, response, true);
+          return;
+        }
         const preferredResult = buildPreferredPlan(text);
         if (preferredResult.success) {
           let preferred = toProposals(preferredResult.proposals);
@@ -1781,13 +1806,16 @@ export default function Home() {
           const conflicts = getSchedulingConflicts(preferred).filter((c) => c.id !== conflictMoveSource?.id);
           if (conflicts.length > 0) {
             const alternatives = getNearTermAlternatives(preferred);
+            const requested = preferred[0];
+            const conflict = conflicts[0];
+            const hasStudyConflict = conflicts.some((item) => !item.masked && (item.category === "學習" || resolveSchedulingCategory(item.title) === "學習"));
+            const blockedByStrictStudy = isStrictPersona && hasStudyConflict;
             const canReplace = mode === "personal"
               && preferred.length === 1
               && conflicts.length === 1
               && !conflicts[0].group
-              && !conflicts[0].masked;
-            const requested = preferred[0];
-            const conflict = conflicts[0];
+              && !conflicts[0].masked
+              && !blockedByStrictStudy;
             setPendingSlotConflict({
               preferred,
               conflicts,
@@ -1798,14 +1826,16 @@ export default function Home() {
             response = {
               ...response,
               reply: formatReplyWithPersona(
-                t("x.slotConflictMessage", {
-                  event: requested.title,
-                  date: dateWithYearLabel(parseDateKey(conflict.date)),
-                  weekday: weekdayLabel(parseDateKey(conflict.date)),
-                  start: formatTime(conflict.start),
-                  end: formatTime(conflict.end),
-                  titles: [...new Set(conflicts.map((item) => conflictLabel(item)))].join(t("list.sep")),
-                }),
+                blockedByStrictStudy
+                  ? `嚴格模式（5/5）下，原本已安排的學習行程（${[...new Set(conflicts.map((item) => conflictLabel(item)))].join(t("list.sep"))}）無法由管家修改或換時間，請先完成讀書／學習計畫！如需取消請手動刪除原行程。`
+                  : t("x.slotConflictMessage", {
+                    event: requested.title,
+                    date: dateWithYearLabel(parseDateKey(conflict.date)),
+                    weekday: weekdayLabel(parseDateKey(conflict.date)),
+                    start: formatTime(conflict.start),
+                    end: formatTime(conflict.end),
+                    titles: [...new Set(conflicts.map((item) => conflictLabel(item)))].join(t("list.sep")),
+                  }),
                 persona,
                 { isError: true },
               ),
@@ -2073,10 +2103,15 @@ export default function Home() {
       const item = preferred[proposalIndex];
       if (getSchedulingConflicts([item]).length === 0) continue;
       const duration = item.end - item.start;
-      for (let offset = 0; offset < 2; offset += 1) {
-        const date = new Date(parseDateKey(todayKey));
-        date.setDate(date.getDate() + offset);
-        const dateKey = getDateKey(date);
+      const candidateDays = [...new Set([
+        ...(item.date >= todayKey ? [item.date] : []),
+        ...[0, 1, 2].map((offset) => {
+          const d = new Date(parseDateKey(todayKey));
+          d.setDate(d.getDate() + offset);
+          return getDateKey(d);
+        }),
+      ])];
+      for (const dateKey of candidateDays) {
         const busy = mode === "group"
           ? getGroupBusyRanges(dateKey, activeGroup).flat()
           : calendarItems
@@ -2120,16 +2155,13 @@ export default function Home() {
     if (!pendingSlotConflict) return;
     const selected = pendingSlotConflict.preferred[alternative.proposalIndex];
     const seriesId = selected?.repeatSeriesId;
-    const dayOffset = selected
-      ? Math.round(
-        (parseDateKey(alternative.proposal.date).getTime() - parseDateKey(selected.date).getTime()) / 86_400_000,
-      )
-      : 0;
+    let seriesOffset = 0;
     const proposals = pendingSlotConflict.preferred.map((item, index) => {
       if (index === alternative.proposalIndex) return alternative.proposal;
       if (!seriesId || item.repeatSeriesId !== seriesId) return item;
-      const date = parseDateKey(item.date);
-      date.setDate(date.getDate() + dayOffset);
+      seriesOffset += 1;
+      const date = parseDateKey(alternative.proposal.date);
+      date.setDate(date.getDate() + seriesOffset);
       return {
         ...item,
         date: getDateKey(date),
@@ -3567,6 +3599,44 @@ export default function Home() {
                           <input aria-label={t("proposal.endAria")} className="proposal-input" type="time" value={(series ? series.end : item.end) >= 24 ? "00:00" : formatTime(series ? series.end : item.end)} onChange={(event) => { if (event.target.value) updateProposal(index, { end: event.target.value === "00:00" ? 24 : timeToHours(event.target.value) }); }} />
                         </div>
                         <small>{series ? `${dateWithYearLabel(parseDateKey(first.date))}–${dateWithYearLabel(parseDateKey(last.date))}` : `${dateWithYearLabel(parseDateKey(item.date))}（${weekdayLabel(parseDateKey(item.date))}）`} {conflict ? t("proposal.conflict") : t("proposal.ok")}</small>
+                        {conflict && (() => {
+                          const movedIds = new Set(proposal.map((p) => p.sourceEventId).filter((id): id is string => Boolean(id)));
+                          const conflictingEvents = getConflictingItems(series ? series.items : [item])
+                            .filter((c) => !movedIds.has(c.id) && !c.group && !c.masked);
+                          if (conflictingEvents.length === 0) return null;
+                          const targetConflict = conflictingEvents[0];
+                          const altSlots = getFreeSlotsForOldEvent(targetConflict, item).slice(0, 3);
+                          if (altSlots.length === 0) return null;
+                          return (
+                            <div style={{ display: "grid", gap: 4, marginTop: 4 }}>
+                              <small>{`「${titleOf(targetConflict)}」可改到：`}</small>
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                                {altSlots.map((slot, sIdx) => (
+                                  <button
+                                    key={`${slot.date}-${slot.start}-${sIdx}`}
+                                    type="button"
+                                    className="proposal-cancel"
+                                    onClick={() => {
+                                      setProposal((current) => current ? [
+                                        ...current,
+                                        {
+                                          title: targetConflict.title,
+                                          category: targetConflict.category,
+                                          date: slot.date,
+                                          start: slot.start,
+                                          end: slot.end,
+                                          sourceEventId: targetConflict.id,
+                                        },
+                                      ] : null);
+                                    }}
+                                  >
+                                    {`${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                       <button
                         type="button"

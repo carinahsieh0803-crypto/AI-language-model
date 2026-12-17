@@ -269,7 +269,7 @@ function parseSingleSegment(segment: string, now: Date, inherited: When) {
 }
 
 function parseSegment(segment: string, now: Date, inherited: When) {
-  const moveMatch = segment.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);
+  const moveMatch = segment.match(/(?:移到|改到|挪到|換到|改至|移至|挪至|我要改成|我要改為|我要改|改成|改為|換成)/);
   if (moveMatch && moveMatch.index !== undefined) {
     const sourcePart = segment.slice(0, moveMatch.index);
     const targetPart = segment.slice(moveMatch.index + moveMatch[0].length);
@@ -278,8 +278,9 @@ function parseSegment(segment: string, now: Date, inherited: When) {
     const targetHasTimeOrPeriod = targetParsed.start !== undefined
       || targetParsed.windowBound !== undefined
       || Boolean(targetParsed.when.period);
+    const isReplaceWithNewActivity = /^(?:我要改成|我要改為|我要改|改成|改為|換成)$/.test(moveMatch[0]);
     return {
-      title: sourceParsed.title || targetParsed.title,
+      title: isReplaceWithNewActivity ? (targetParsed.title || sourceParsed.title) : (sourceParsed.title || targetParsed.title),
       duration: targetParsed.duration ?? sourceParsed.duration,
       start: targetParsed.start ?? (targetHasTimeOrPeriod ? undefined : sourceParsed.start),
       windowBound: targetParsed.windowBound ?? (targetHasTimeOrPeriod ? undefined : sourceParsed.windowBound),
@@ -287,6 +288,7 @@ function parseSegment(segment: string, now: Date, inherited: When) {
       itemUnit: targetParsed.itemUnit ?? sourceParsed.itemUnit,
       when: {
         ...targetParsed.when,
+        dates: targetParsed.when.dates ?? sourceParsed.when.dates,
         period: targetParsed.when.period ?? (targetHasTimeOrPeriod ? undefined : sourceParsed.when.period),
       },
       fixed: sourceParsed.fixed || targetParsed.fixed,
@@ -305,7 +307,7 @@ export function extractMoveSourceHint(input: string, now = new Date()): {
   direction?: "earlier" | "later";
 } | null {
   const normalized = input.normalize("NFKC");
-  const moveMatch = normalized.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);
+  const moveMatch = normalized.match(/(?:移到|改到|挪到|換到|改至|移至|挪至|我要改成|我要改為|我要改|改成|改為|換成)/);
   if (moveMatch && moveMatch.index !== undefined) {
     const sourcePart = normalized.slice(0, moveMatch.index);
     const parsed = parseSingleSegment(sourcePart, now, {});
@@ -491,10 +493,18 @@ export function planFromMessage(
       return { success: false, reply: `「${parsed.title}」指定的時間已經過了，不能安排在過去的時段，請改選未來時間。` };
     }
 
-    // 沒指定確切時間時，先找 08:00 以後，找不到才用到清晨
-    const windows = start === undefined && fullWindow.start === 6
-      ? [{ start: 8, end: fullWindow.end }, fullWindow]
-      : [fullWindow];
+    // 沒指定確切時間時，先找 08:00 以後，找不到才用到清晨；
+    // 連續多日重複排程若指定時間某天剛好衝突，也自動改找該時段或當天其他空檔，避免整批失敗
+    const windows: TimeRange[] = when.repeatDaily && parsed.itemCount === undefined
+      ? [
+        fullWindow,
+        ...(periodWin ? [periodWin] : []),
+        { start: 8, end: 24 },
+        { start: 6, end: 24 },
+      ]
+      : (start === undefined && fullWindow.start === 6
+        ? [{ start: 8, end: fullWindow.end }, fullWindow]
+        : [fullWindow]);
     const task = {
       title: parsed.title,
       category: categoryOf(parsed.title, options.categoryNames ?? []),
