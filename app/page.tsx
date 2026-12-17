@@ -18,6 +18,7 @@ import { createRiriMcpServer } from "@/lib/mcp/tools";
 import { InProcessMcpTransport, McpClient } from "@/lib/mcp/client";
 import type { McpExecutionRecord } from "@/lib/mcp/types";
 import { runButlerWithMcp } from "@/lib/ai-butler-agent";
+import { extractMoveSourceHint } from "@/lib/ai-butler";
 import {
   createDefaultPersonaStore,
   DEFAULT_AI_PERSONA,
@@ -611,6 +612,7 @@ export default function Home() {
   }
   const [pendingSlotConflict, setPendingSlotConflict] = useState<PendingSlotConflict | null>(null);
   const [replacementTarget, setReplacementTarget] = useState<ScheduleItem | null>(null);
+  const [moveSourceTarget, setMoveSourceTarget] = useState<ScheduleItem | null>(null);
   const [availabilityQueries, setAvailabilityQueries] = useState<Record<AssistantScope, AvailabilityQuery | null>>({
     personal: null,
     group: null,
@@ -1322,6 +1324,20 @@ export default function Home() {
     if (output.proposals && output.proposals.length > 0) {
       setPendingSlotConflict(null);
       setReplacementTarget(null);
+      const moveHint = mode === "personal" && output.proposals.length === 1
+        ? extractMoveSourceHint(userText)
+        : null;
+      const matchedSource = moveHint
+        ? userItems.find((entry) => (
+          !entry.group
+          && !entry.masked
+          && (!moveHint.date || entry.date === moveHint.date)
+          && (!moveHint.title || entry.title.includes(moveHint.title) || moveHint.title.includes(entry.title))
+          && (!moveHint.periodWindow || (entry.end > moveHint.periodWindow.start && entry.start < moveHint.periodWindow.end))
+          && (moveHint.start === undefined || Math.abs(entry.start - moveHint.start) < 0.01)
+        )) ?? null
+        : null;
+      setMoveSourceTarget(matchedSource);
       setLastRequest({ text: userText, rejected: [] });
       setProposal(toProposals(output.proposals));
     }
@@ -1992,6 +2008,7 @@ export default function Home() {
     setCalendarAnchorKey(item.date);
     setProposal(null);
     setReplacementTarget(null);
+    setMoveSourceTarget(null);
     showToast(t("x.conflictReplacementSaved"));
   }
 
@@ -2001,6 +2018,7 @@ export default function Home() {
     if (confirmedProposalSignatures.current.has(signature)) {
       setProposal(null);
       setReplacementTarget(null);
+      setMoveSourceTarget(null);
       return;
     }
 
@@ -2010,6 +2028,15 @@ export default function Home() {
     }
     if (proposal.some((item) => isPastSchedule(item.date, item.start))) {
       showToast(t("toast.noPast"));
+      return;
+    }
+    if (moveSourceTarget && proposal.length === 1) {
+      const conflicts = getConflictingItems(proposal).filter((entry) => entry.id !== moveSourceTarget.id);
+      if (conflicts.length > 0) {
+        showToast(t("toast.conflict"));
+        return;
+      }
+      await replaceConflictingEvent(moveSourceTarget, proposal[0], signature);
       return;
     }
     if (replacementTarget) {
@@ -2494,6 +2521,7 @@ export default function Home() {
   function cancelProposal() {
     setProposal(null);
     setReplacementTarget(null);
+    setMoveSourceTarget(null);
     setPendingSlotConflict(null);
   }
 
@@ -3000,6 +3028,11 @@ export default function Home() {
                 {replacementTarget && (
                   <p className="proposal-note">
                     {t("x.replacementNotice", { title: titleOf(replacementTarget) })}
+                  </p>
+                )}
+                {moveSourceTarget && (
+                  <p className="proposal-note">
+                    {`確認後會將原本「${dateWithYearLabel(parseDateKey(moveSourceTarget.date))} ${formatTime(moveSourceTarget.start)} ${titleOf(moveSourceTarget)}」從原時段移除並改到此新時段。`}
                   </p>
                 )}
                 {proposal.some((item) => item.fixed) && <p className="proposal-note">{t("proposal.fixedHorizon")}</p>}

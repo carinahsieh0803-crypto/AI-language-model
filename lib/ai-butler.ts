@@ -253,6 +253,25 @@ function parseSegment(segment: string, now: Date, inherited: When) {
   return parseSingleSegment(segment, now, inherited);
 }
 
+export function extractMoveSourceHint(input: string, now = new Date()): {
+  title: string;
+  date?: string;
+  periodWindow?: TimeRange;
+  start?: number;
+} | null {
+  const normalized = input.normalize("NFKC");
+  const moveMatch = normalized.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);
+  if (!moveMatch || moveMatch.index === undefined) return null;
+  const sourcePart = normalized.slice(0, moveMatch.index);
+  const parsed = parseSingleSegment(sourcePart, now, {});
+  return {
+    title: parsed.title,
+    date: parsed.when.dates?.[0],
+    periodWindow: periodWindow(parsed.when.period),
+    start: parsed.start,
+  };
+}
+
 export const PERIOD_GUIDE = "上午 06:00–12:00、中午 11:00–14:00、下午 12:00–18:00、傍晚 17:00–20:00、晚上 18:00–24:00";
 
 function categoryOf(title: string, names: string[]) {
