@@ -957,6 +957,13 @@ export default function Home() {
   function memberName(id?: string) {
     return activeGroup?.members.find((member) => member.id === id)?.name ?? t("members.fallback");
   }
+  function conflictLabel(item: ScheduleItem) {
+    if (!item.masked) return titleOf(item);
+    const name = item.ownerId === currentUserId
+      ? (activeGroup?.members.find((member) => member.id === item.ownerId)?.name ?? userName)
+      : memberName(item.ownerId);
+    return t("cal.busyOf", { name });
+  }
   function getGroupBusyRanges(date: string, group = activeGroup): TimeRange[][] {
     if (!group) return [];
 
@@ -1599,7 +1606,7 @@ export default function Home() {
                   weekday: weekdayLabel(parseDateKey(conflict.date)),
                   start: formatTime(conflict.start),
                   end: formatTime(conflict.end),
-                  titles: conflicts.map((item) => titleOf(item)).join(t("list.sep")),
+                  titles: [...new Set(conflicts.map((item) => conflictLabel(item)))].join(t("list.sep")),
                 }),
                 persona,
                 { isError: true },
@@ -3000,7 +3007,7 @@ export default function Home() {
                       {pendingSlotConflict.conflicts.map((item) => (
                         <tr key={item.id}>
                           <td>{dateWithYearLabel(parseDateKey(item.date))}（{weekdayLabel(parseDateKey(item.date))}）</td>
-                          <td>{titleOf(item)}</td>
+                          <td>{conflictLabel(item)}</td>
                           <td>{formatTime(item.start)}–{formatTime(item.end)}</td>
                         </tr>
                       ))}
