@@ -369,10 +369,10 @@ function neonSlotForCategory(category: { name: string; color: string } | undefin
 }
 
 const NEON_GROUP: Record<House, string> = {
-  gryffindor: "#ffd86b",
-  ravenclaw: "#ffc77a",
-  hufflepuff: "#ffe14a",
-  slytherin: "#dfe9ff",
+  gryffindor: "#4ade80",
+  ravenclaw: "#e879f9",
+  hufflepuff: "#38bdf8",
+  slytherin: "#f472b6",
 };
 const NEON_MUTED = "#b8ac8f";
 
@@ -585,6 +585,7 @@ export default function Home() {
   const [calendarAnchorKey, setCalendarAnchorKey] = useState<string | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [visibleCategories, setVisibleCategories] = useState<string[]>(initialCategories.map((item) => item.name).concat("運動"));
+  const [showPersonalGroupEvents, setShowPersonalGroupEvents] = useState(true);
   const [userItems, setUserItems] = useState<ScheduleItem[]>([]);
   const [profileName, setProfileName] = useState("");
   const userName = profileName || t("side.defaultUser");
@@ -982,12 +983,14 @@ export default function Home() {
     };
   }, [supabase, mode, activeGroupId, currentUserId, activeGroupExists]);
 
-  // 自己的個人行程在小組畫面同樣只顯示為忙碌中
+  // 自己的個人行程以及其他小組的共同行程在當前小組畫面都顯示為忙碌中
   const ownBusy: ScheduleItem[] = mode === "group"
-    ? userItems.filter((item) => !item.group).map((item) => ({
-      id: `busy-${item.id}`, title: "忙碌中", category: "忙碌中", date: item.date, start: item.start, end: item.end,
-      masked: true, groupId: activeGroupId, ownerId: currentUserId,
-    }))
+    ? userItems
+      .filter((item) => !item.masked && (!item.group || (item.groupId !== activeGroupId && !hiddenIds.includes(item.id))))
+      .map((item) => ({
+        id: `busy-${item.id}`, title: "忙碌中", category: "忙碌中", date: item.date, start: item.start, end: item.end,
+        masked: true, groupId: activeGroupId, ownerId: currentUserId,
+      }))
     : [];
   const calendarItems = [...userItems, ...ownBusy, ...otherBusy];
 
@@ -1059,7 +1062,7 @@ export default function Home() {
     return [...participatingMemberIds].map((memberId) => {
       const personalRanges = memberId === currentUserId
         ? userItems
-            .filter((item) => item.date === date && !item.group && !item.masked)
+            .filter((item) => item.date === date && !item.masked && (!item.group || (item.groupId !== group.id && !hiddenIds.includes(item.id))))
             .map(({ start, end }) => ({ start, end }))
         : otherBusy
             .filter((item) => item.date === date && item.groupId === group.id && item.ownerId === memberId)
@@ -1092,7 +1095,7 @@ export default function Home() {
       return item.groupId === activeGroup?.id && (item.group || item.masked);
     }
     if (item.masked) return false;
-    if (item.group) return groups.some((group) => group.id === item.groupId);
+    if (item.group) return showPersonalGroupEvents && groups.some((group) => group.id === item.groupId);
     return visibleCategories.includes(item.category);
   });
 
@@ -3197,6 +3200,22 @@ export default function Home() {
                   <button type="button" className="icon-button subtle" onClick={() => openCategoryModal(category)} aria-label={t("side.editCategory", { name: catLabel(category.name) })} title={t("side.editCategoryHint")}><Icon name="dots" size={15} /></button>
                 </div>
               ))}
+              {groups.length > 0 && (
+                <div style={{ display: "flex", alignItems: "center" }}>
+                  <label className="category-option" style={{ flex: 1 }}>
+                    <input
+                      type="checkbox"
+                      checked={showPersonalGroupEvents}
+                      onChange={() => setShowPersonalGroupEvents((prev) => !prev)}
+                    />
+                    <span className="category-dot" style={{ backgroundColor: NEON_GROUP[house] }} />
+                    <span>{lang === "en" ? "Group" : "小組"}</span>
+                    <span className="category-total">
+                      {userItems.filter((item) => item.group && !hiddenIds.includes(item.id) && groups.some((g) => g.id === item.groupId)).length}
+                    </span>
+                  </label>
+                </div>
+              )}
             </div>
             <button className="add-category" onClick={() => openCategoryModal()}><Icon name="plus" size={15} />{t("side.addCategory")}</button>
           </section>
@@ -4133,6 +4152,16 @@ export default function Home() {
             )}
             {modal === "event" && (
               <form className="modal-form" onSubmit={saveEvent}>
+                {(() => {
+                  const editingItem = editingEventId ? userItems.find((item) => item.id === editingEventId) : undefined;
+                  if (!editingItem?.group) return null;
+                  const sourceGroupName = groups.find((g) => g.id === editingItem.groupId)?.name ?? "小組行程";
+                  return (
+                    <p className="modal-description" style={{ color: "var(--accent)", fontWeight: 600 }}>
+                      {`所屬小組：${sourceGroupName}`}
+                    </p>
+                  );
+                })()}
                 <label>{t("form.eventTitle")}<input autoFocus value={eventTitle} onChange={(event) => setEventTitle(event.target.value)} placeholder={t("form.eventTitlePh")} /></label>
                 {(mode === "personal" && !userItems.find((item) => item.id === editingEventId)?.group) && <label>{t("form.category")}<select value={eventCategory} onChange={(event) => setEventCategory(event.target.value)}>{categories.map((category) => <option key={category.id} value={category.name}>{catLabel(category.name)}</option>)}</select></label>}
                 <label>{t("form.date")}<input aria-label={t("form.date")} type="date" min={editingEventId ? undefined : todayKey} value={eventDay} onChange={(event) => {
