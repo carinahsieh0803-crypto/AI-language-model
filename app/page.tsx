@@ -17,7 +17,7 @@ import { isGroupScheduleShortcut, resolveSchedulingCategory } from "@/lib/ai-sch
 import { createRiriMcpServer } from "@/lib/mcp/tools";
 import { InProcessMcpTransport, McpClient } from "@/lib/mcp/client";
 import type { McpExecutionRecord } from "@/lib/mcp/types";
-import { runButlerWithMcp } from "@/lib/ai-butler-agent";
+import { resolveTargetDateKeys, runButlerWithMcp } from "@/lib/ai-butler-agent";
 import { extractMoveSourceHint } from "@/lib/ai-butler";
 import {
   createDefaultPersonaStore,
@@ -1325,61 +1325,143 @@ export default function Home() {
       return;
     }
 
-    setMessages((current) =>
-      appendUserMessage ? [...current, userText, output.reply] : [...current, output.reply],
-    );
+    const moveHintPreview = mode === "personal" && output.proposals?.length === 1
+      ? extractMoveSourceHint(userText)
+      : null;
+    const matchedSourcePreview = moveHintPreview
+      ? userItems.find((entry) => (
+        !entry.group
+        && !entry.masked
+        && (!moveHintPreview.date || entry.date === moveHintPreview.date)
+        && (!moveHintPreview.title || entry.title.includes(moveHintPreview.title) || moveHintPreview.title.includes(entry.title))
+        && (!moveHintPreview.periodWindow || (entry.end > moveHintPreview.periodWindow.start && entry.start < moveHintPreview.periodWindow.end))
+        && (moveHintPreview.start === undefined || Math.abs(entry.start - moveHintPreview.start) < 0.01)
+      )) ?? null
+      : null;
+
     if (output.proposals && output.proposals.length > 0) {
       setPendingSlotConflict(null);
       setReplacementTarget(null);
-      const moveHint = mode === "personal" && output.proposals.length === 1
-        ? extractMoveSourceHint(userText)
-        : null;
-      const matchedSource = moveHint
-        ? userItems.find((entry) => (
-          !entry.group
-          && !entry.masked
-          && (!moveHint.date || entry.date === moveHint.date)
-          && (!moveHint.title || entry.title.includes(moveHint.title) || moveHint.title.includes(entry.title))
-          && (!moveHint.periodWindow || (entry.end > moveHint.periodWindow.start && entry.start < moveHint.periodWindow.end))
-          && (moveHint.start === undefined || Math.abs(entry.start - moveHint.start) < 0.01)
-        )) ?? null
-        : null;
-      setMoveSourceTarget(matchedSource);
+      const moveHint = moveHintPreview;
+      const matchedSource = matchedSourcePreview;
       let nextProposals = toProposals(output.proposals);
-      if (matchedSource && moveHint?.direction && nextProposals.length === 1) {
+      let noSlotReply: string | null = null;
+
+      if (matchedSource && nextProposals.length === 1) {
         const duration = matchedSource.end - matchedSource.start;
-        const targetDate = matchedSource.date;
-        const busy = calendarItems
-          .filter((entry) => entry.date === targetDate && !entry.masked && entry.id !== matchedSource.id && !(entry.group && hiddenIds.includes(entry.id)))
-          .map(({ start, end }) => ({ start, end }));
-        const minStart = targetDate === todayKey
-          ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
-          : DAY_START;
-        const windowRange = moveHint.direction === "earlier"
-          ? { start: Math.max(8, minStart), end: matchedSource.start }
-          : { start: Math.max(matchedSource.end, minStart), end: 24 };
-        const fallbackRange = moveHint.direction === "earlier"
-          ? { start: minStart, end: matchedSource.start }
-          : null;
-        const candidates = findAvailableRanges(busy, windowRange, duration);
-        const slot = moveHint.direction === "earlier"
-          ? (candidates.at(-1) ?? (fallbackRange ? findAvailableRanges(busy, fallbackRange, duration).at(-1) : undefined))
-          : candidates[0];
-        if (slot) {
-          const shiftedStart = moveHint.direction === "earlier" ? slot.end - duration : slot.start;
-          nextProposals = [{
-            ...nextProposals[0],
-            title: matchedSource.title,
-            category: matchedSource.category,
-            date: targetDate,
-            start: shiftedStart,
-            end: shiftedStart + duration,
-          }];
+        if (moveHint?.direction) {
+          const targetDate = matchedSource.date;
+          const busy = calendarItems
+            .filter((entry) => entry.date === targetDate && !entry.masked && entry.id !== matchedSource.id && !(entry.group && hiddenIds.includes(entry.id)))
+            .map(({ start, end }) => ({ start, end }));
+          const minStart = targetDate === todayKey
+            ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
+            : DAY_START;
+          const windowRange = moveHint.direction === "earlier"
+            ? { start: Math.max(8, minStart), end: matchedSource.start }
+            : { start: Math.max(matchedSource.end, minStart), end: 24 };
+          const fallbackRange = moveHint.direction === "earlier"
+            ? { start: minStart, end: matchedSource.start }
+            : null;
+          const candidates = findAvailableRanges(busy, windowRange, duration);
+          const slot = moveHint.direction === "earlier"
+            ? (candidates.at(-1) ?? (fallbackRange ? findAvailableRanges(busy, fallbackRange, duration).at(-1) : undefined))
+            : candidates[0];
+          if (slot) {
+            const shiftedStart = moveHint.direction === "earlier" ? slot.end - duration : slot.start;
+            nextProposals = [{
+              ...nextProposals[0],
+              title: matchedSource.title,
+              category: matchedSource.category,
+              date: targetDate,
+              start: shiftedStart,
+              end: shiftedStart + duration,
+            }];
+          } else {
+            noSlotReply = `「${matchedSource.title}」在指定方向沒有連續 ${Math.round(duration * 100) / 100} 小時的空檔。`;
+          }
+        } else {
+          // 換日移動時：保留原行程時長，若有同標題連續行程則優先從最後一天的隔天開始找空檔
+          const sameTitleDates = userItems
+            .filter((entry) => !entry.group && !entry.masked && entry.title === matchedSource.title && entry.date >= matchedSource.date)
+            .map((entry) => entry.date)
+            .sort();
+          const lastSeriesDate = sameTitleDates.at(-1) ?? matchedSource.date;
+          const moveConnector = userText.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);
+          const targetText = moveConnector && moveConnector.index !== undefined
+            ? userText.slice(moveConnector.index + moveConnector[0].length)
+            : userText;
+          const resolvedTarget = resolveTargetDateKeys(targetText, new Date(), weekDates.map(getDateKey));
+          const targetPool = (resolvedTarget.dateKeys && resolvedTarget.dateKeys.length > 0
+            ? resolvedTarget.dateKeys
+            : [nextProposals[0].date]).filter((d) => d >= todayKey);
+          const prioritizedDates = [
+            ...targetPool.filter((d) => d > lastSeriesDate),
+            ...targetPool.filter((d) => d <= lastSeriesDate),
+          ];
+
+          const targetHasExplicitTime = /\d{1,2}\s*(?::|點)|凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/.test(targetText);
+          const preferredWindow = targetHasExplicitTime || moveHint?.periodWindow
+            ? { start: nextProposals[0].start, end: Math.max(nextProposals[0].end, nextProposals[0].start + duration) }
+            : null;
+          let foundPlacement: { date: string; start: number; end: number } | null = null;
+          for (const candidateDate of prioritizedDates) {
+            const busy = calendarItems
+              .filter((entry) => entry.date === candidateDate && !entry.masked && entry.id !== matchedSource.id && !(entry.group && hiddenIds.includes(entry.id)))
+              .map(({ start, end }) => ({ start, end }));
+            const minStart = candidateDate === todayKey
+              ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
+              : DAY_START;
+            const slot = (preferredWindow && preferredWindow.end <= 24 && preferredWindow.start >= minStart
+              ? findAvailableRanges(busy, preferredWindow, duration)[0]
+              : undefined)
+              ?? findAvailableRanges(busy, { start: Math.max(8, minStart), end: 24 }, duration)[0]
+              ?? findAvailableRanges(busy, { start: minStart, end: 24 }, duration)[0];
+            if (slot) {
+              foundPlacement = { date: candidateDate, start: slot.start, end: slot.start + duration };
+              break;
+            }
+          }
+          if (foundPlacement) {
+            nextProposals = [{
+              ...nextProposals[0],
+              title: matchedSource.title,
+              category: matchedSource.category,
+              date: foundPlacement.date,
+              start: foundPlacement.start,
+              end: foundPlacement.end,
+            }];
+          } else {
+            noSlotReply = `「${matchedSource.title}」在指定期間沒有連續 ${Math.round(duration * 100) / 100} 小時的空檔。`;
+          }
         }
       }
+
+      if (noSlotReply) {
+        const formattedNoSlot = formatReplyWithPersona(noSlotReply, persona, { isError: true });
+        setMessages((current) =>
+          appendUserMessage ? [...current, userText, formattedNoSlot] : [...current, formattedNoSlot],
+        );
+        setMoveSourceTarget(null);
+        setProposal(null);
+        return;
+      }
+
+      const replyText = matchedSource
+        ? output.reply.replace(/（沒說時長的先排\s*1\s*小時）/g, "")
+        : output.reply;
+      setMessages((current) =>
+        appendUserMessage ? [...current, userText, replyText] : [...current, replyText],
+      );
+      setMoveSourceTarget(matchedSource);
       setLastRequest({ text: userText, rejected: [] });
       setProposal(nextProposals);
+      return;
     }
+
+    setMessages((current) =>
+      appendUserMessage ? [...current, userText, output.reply] : [...current, output.reply],
+    );
   }
 
   function openQuickStudyForm() {
