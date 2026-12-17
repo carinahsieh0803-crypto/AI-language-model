@@ -1727,7 +1727,24 @@ export default function Home() {
       return;
     }
 
-    const strictSource = isStrictPersona ? findMoveSourceItem(text) : null;
+    const moveHint = extractMoveSourceHint(text);
+    const matchedMoveSource = moveHint ? findMoveSourceItem(text) : null;
+    if (moveHint && moveHint.title && !matchedMoveSource) {
+      const missingWhen = moveHint.date
+        ? `${dateWithYearLabel(parseDateKey(moveHint.date))}（${weekdayLabel(parseDateKey(moveHint.date))}）`
+        : "行事曆上";
+      setMessages((current) => [
+        ...current,
+        text,
+        formatReplyWithPersona(
+          `${missingWhen}並沒有「${moveHint.title}」這個行程喔！`,
+          persona,
+          { isError: true },
+        ),
+      ]);
+      return;
+    }
+    const strictSource = isStrictPersona ? matchedMoveSource : null;
     if (strictSource && (strictSource.category === "學習" || resolveSchedulingCategory(strictSource.title) === "學習")) {
       setMessages((current) => [
         ...current,
