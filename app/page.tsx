@@ -1326,7 +1326,19 @@ export default function Home() {
   function findMoveSourceItem(text: string): ScheduleItem | null {
     const moveHint = extractMoveSourceHint(text);
     if (!moveHint) return null;
-    const normTitle = (s: string) => s.normalize("NFKC").replace(/[\s:：•·●▪◦🔒]+/gu, "").toLowerCase();
+    const zhNumToArabic = (raw: string) => raw.replace(/[零一二兩三四五六七八九十]+/g, (token) => {
+      const digits: Record<string, number> = { 零: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+      if (!token.includes("十")) {
+        return token.split("").map((ch) => String(digits[ch] ?? ch)).join("");
+      }
+      const [tens, ones] = token.split("十");
+      const tensVal = tens ? (digits[tens] ?? 1) : 1;
+      const onesVal = ones ? (digits[ones] ?? 0) : 0;
+      return String(tensVal * 10 + onesVal);
+    });
+    const normTitle = (s: string) => zhNumToArabic(
+      s.normalize("NFKC").replace(/[\s:：,，.。、!！?？\-–—_~～/()（）「」『』•·●▪◦🔒]+/gu, ""),
+    ).toLowerCase();
     const hintNorm = normTitle(moveHint.title);
     const coreNorm = normTitle(moveHint.title.replace(/(?:複習|預習|課程|課|計畫|計劃|活動|行程)+$/g, ""));
     const matchesTitle = (entryTitle: string) => {
