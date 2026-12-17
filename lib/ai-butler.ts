@@ -128,7 +128,7 @@ function toHour(raw: string, minutes: string | undefined, half: boolean, period:
   return hour + (half ? 0.5 : Number(minutes ?? 0) / 60);
 }
 
-function parseSegment(segment: string, now: Date, inherited: When) {
+function parseSingleSegment(segment: string, now: Date, inherited: When) {
   const dated = extractDate(segment, now);
   let rest = dated.rest;
   const when: When = { ...dated.when };
@@ -222,6 +222,35 @@ function parseSegment(segment: string, now: Date, inherited: When) {
     hasSignal,
     error: dated.error,
   };
+}
+
+function parseSegment(segment: string, now: Date, inherited: When) {
+  const moveMatch = segment.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);
+  if (moveMatch && moveMatch.index !== undefined) {
+    const sourcePart = segment.slice(0, moveMatch.index);
+    const targetPart = segment.slice(moveMatch.index + moveMatch[0].length);
+    const sourceParsed = parseSingleSegment(sourcePart, now, {});
+    const targetParsed = parseSingleSegment(targetPart, now, inherited);
+    const targetHasTimeOrPeriod = targetParsed.start !== undefined
+      || targetParsed.windowBound !== undefined
+      || Boolean(targetParsed.when.period);
+    return {
+      title: sourceParsed.title || targetParsed.title,
+      duration: targetParsed.duration ?? sourceParsed.duration,
+      start: targetParsed.start ?? (targetHasTimeOrPeriod ? undefined : sourceParsed.start),
+      windowBound: targetParsed.windowBound ?? (targetHasTimeOrPeriod ? undefined : sourceParsed.windowBound),
+      itemCount: targetParsed.itemCount ?? sourceParsed.itemCount,
+      itemUnit: targetParsed.itemUnit ?? sourceParsed.itemUnit,
+      when: {
+        ...targetParsed.when,
+        period: targetParsed.when.period ?? (targetHasTimeOrPeriod ? undefined : sourceParsed.when.period),
+      },
+      fixed: sourceParsed.fixed || targetParsed.fixed,
+      hasSignal: true,
+      error: targetParsed.error,
+    };
+  }
+  return parseSingleSegment(segment, now, inherited);
 }
 
 export const PERIOD_GUIDE = "上午 06:00–12:00、中午 11:00–14:00、下午 12:00–18:00、傍晚 17:00–20:00、晚上 18:00–24:00";
