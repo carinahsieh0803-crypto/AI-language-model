@@ -3062,9 +3062,9 @@ export default function Home() {
                     {t("x.replacementNotice", { title: titleOf(replacementTarget) })}
                   </p>
                 )}
-                {moveSourceTarget && (
+                {moveSourceTarget && proposal.length === 1 && (
                   <p className="proposal-note">
-                    {`確認後會將原本「${dateWithYearLabel(parseDateKey(moveSourceTarget.date))} ${formatTime(moveSourceTarget.start)} ${titleOf(moveSourceTarget)}」從原時段移除並改到此新時段。`}
+                    {`舊行程「${titleOf(moveSourceTarget)}」（${dateWithYearLabel(parseDateKey(moveSourceTarget.date))}（${weekdayLabel(parseDateKey(moveSourceTarget.date))}）${formatTime(moveSourceTarget.start)}–${formatTime(moveSourceTarget.end)}）→ 改到 ${proposal[0].date ? `${dateWithYearLabel(parseDateKey(proposal[0].date))}（${weekdayLabel(parseDateKey(proposal[0].date))}）` : ""}${formatTime(proposal[0].start)}–${formatTime(proposal[0].end)}`}
                   </p>
                 )}
                 {proposal.some((item) => item.fixed) && <p className="proposal-note">{t("proposal.fixedHorizon")}</p>}
