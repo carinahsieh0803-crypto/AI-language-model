@@ -1263,6 +1263,21 @@ export default function Home() {
     showToast(t("toast.groupSaved"));
   }
 
+  function findMoveSourceItem(text: string): ScheduleItem | null {
+    const moveHint = extractMoveSourceHint(text);
+    if (!moveHint) return null;
+    return userItems.find((entry) => {
+      const inScope = mode === "group"
+        ? entry.group && entry.groupId === activeGroup?.id && !hiddenIds.includes(entry.id)
+        : !entry.group && !entry.masked;
+      return inScope
+        && (!moveHint.date || entry.date === moveHint.date)
+        && (!moveHint.title || entry.title.includes(moveHint.title) || moveHint.title.includes(entry.title))
+        && (!moveHint.periodWindow || (entry.end > moveHint.periodWindow.start && entry.start < moveHint.periodWindow.end))
+        && (moveHint.start === undefined || Math.abs(entry.start - moveHint.start) < 0.01);
+    }) ?? null;
+  }
+
   function applyButlerOutput(
     userText: string,
     output: {
@@ -1325,19 +1340,10 @@ export default function Home() {
       return;
     }
 
-    const moveHintPreview = mode === "personal" && output.proposals?.length === 1
+    const moveHintPreview = output.proposals?.length === 1
       ? extractMoveSourceHint(userText)
       : null;
-    const matchedSourcePreview = moveHintPreview
-      ? userItems.find((entry) => (
-        !entry.group
-        && !entry.masked
-        && (!moveHintPreview.date || entry.date === moveHintPreview.date)
-        && (!moveHintPreview.title || entry.title.includes(moveHintPreview.title) || moveHintPreview.title.includes(entry.title))
-        && (!moveHintPreview.periodWindow || (entry.end > moveHintPreview.periodWindow.start && entry.start < moveHintPreview.periodWindow.end))
-        && (moveHintPreview.start === undefined || Math.abs(entry.start - moveHintPreview.start) < 0.01)
-      )) ?? null
-      : null;
+    const matchedSourcePreview = moveHintPreview ? findMoveSourceItem(userText) : null;
 
     if (output.proposals && output.proposals.length > 0) {
       setPendingSlotConflict(null);
@@ -1348,12 +1354,28 @@ export default function Home() {
       let noSlotReply: string | null = null;
 
       if (matchedSource && nextProposals.length === 1) {
-        const duration = matchedSource.end - matchedSource.start;
+        const sourceDuration = matchedSource.end - matchedSource.start;
+        const busyForDate = (candidateDate: string) => {
+          if (mode === "group") {
+            const ranges = getGroupBusyRanges(candidateDate, activeGroup).flat();
+            if (candidateDate !== matchedSource.date) return ranges;
+            let removedOwn = false;
+            return ranges.filter((r) => {
+              if (!removedOwn && r.start === matchedSource.start && r.end === matchedSource.end) {
+                removedOwn = true;
+                return false;
+              }
+              return true;
+            });
+          }
+          return calendarItems
+            .filter((entry) => entry.date === candidateDate && !entry.masked && entry.id !== matchedSource.id && !(entry.group && hiddenIds.includes(entry.id)))
+            .map(({ start, end }) => ({ start, end }));
+        };
+
         if (moveHint?.direction) {
           const targetDate = matchedSource.date;
-          const busy = calendarItems
-            .filter((entry) => entry.date === targetDate && !entry.masked && entry.id !== matchedSource.id && !(entry.group && hiddenIds.includes(entry.id)))
-            .map(({ start, end }) => ({ start, end }));
+          const busy = busyForDate(targetDate);
           const minStart = targetDate === todayKey
             ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
             : DAY_START;
@@ -1363,27 +1385,30 @@ export default function Home() {
           const fallbackRange = moveHint.direction === "earlier"
             ? { start: minStart, end: matchedSource.start }
             : null;
-          const candidates = findAvailableRanges(busy, windowRange, duration);
+          const candidates = findAvailableRanges(busy, windowRange, sourceDuration);
           const slot = moveHint.direction === "earlier"
-            ? (candidates.at(-1) ?? (fallbackRange ? findAvailableRanges(busy, fallbackRange, duration).at(-1) : undefined))
+            ? (candidates.at(-1) ?? (fallbackRange ? findAvailableRanges(busy, fallbackRange, sourceDuration).at(-1) : undefined))
             : candidates[0];
           if (slot) {
-            const shiftedStart = moveHint.direction === "earlier" ? slot.end - duration : slot.start;
+            const shiftedStart = moveHint.direction === "earlier" ? slot.end - sourceDuration : slot.start;
             nextProposals = [{
               ...nextProposals[0],
               title: matchedSource.title,
               category: matchedSource.category,
               date: targetDate,
               start: shiftedStart,
-              end: shiftedStart + duration,
+              end: shiftedStart + sourceDuration,
             }];
           } else {
-            noSlotReply = `「${matchedSource.title}」在指定方向沒有連續 ${Math.round(duration * 100) / 100} 小時的空檔。`;
+            noSlotReply = `「${matchedSource.title}」在指定方向沒有連續 ${Math.round(sourceDuration * 100) / 100} 小時的空檔。`;
           }
         } else {
-          // 換日移動時：保留原行程時長，若有同標題連續行程則優先從最後一天的隔天開始找空檔
           const sameTitleDates = userItems
-            .filter((entry) => !entry.group && !entry.masked && entry.title === matchedSource.title && entry.date >= matchedSource.date)
+            .filter((entry) => (
+              (mode === "group" ? entry.group && entry.groupId === activeGroup?.id && !hiddenIds.includes(entry.id) : !entry.group && !entry.masked)
+              && entry.title === matchedSource.title
+              && entry.date >= matchedSource.date
+            ))
             .map((entry) => entry.date)
             .sort();
           const lastSeriesDate = sameTitleDates.at(-1) ?? matchedSource.date;
@@ -1391,14 +1416,33 @@ export default function Home() {
           const targetText = moveConnector && moveConnector.index !== undefined
             ? userText.slice(moveConnector.index + moveConnector[0].length)
             : userText;
-          const resolvedTarget = resolveTargetDateKeys(targetText, new Date(), weekDates.map(getDateKey));
-          const targetPool = (resolvedTarget.dateKeys && resolvedTarget.dateKeys.length > 0
-            ? resolvedTarget.dateKeys
-            : [nextProposals[0].date]).filter((d) => d >= todayKey);
-          const prioritizedDates = [
-            ...targetPool.filter((d) => d > lastSeriesDate),
-            ...targetPool.filter((d) => d <= lastSeriesDate),
-          ];
+          const targetHasExplicitDurationOrRange = /(?:\d{1,2}\s*(?::\d{2}|點半?)\s*(?:到|至|-|–|—|~|～)\s*\d{1,2})|(?:小時|鐘頭|分鐘)/.test(targetText);
+          const duration = targetHasExplicitDurationOrRange
+            ? (nextProposals[0].end - nextProposals[0].start)
+            : sourceDuration;
+
+          const delayMatch = targetText.match(/(?:晚|延後|推遲|往後)\s*(幾|\d+|[一二兩三四五六七])\s*天/);
+          let prioritizedDates: string[];
+          if (delayMatch) {
+            const zhMap: Record<string, number> = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 幾: 2 };
+            const offsetDays = /^\d+$/.test(delayMatch[1]) ? Number(delayMatch[1]) : (zhMap[delayMatch[1]] ?? 2);
+            const startCursor = parseDateKey(lastSeriesDate);
+            startCursor.setDate(startCursor.getDate() + offsetDays);
+            prioritizedDates = Array.from({ length: 14 }, (_, i) => {
+              const d = new Date(startCursor);
+              d.setDate(startCursor.getDate() + i);
+              return getDateKey(d);
+            }).filter((d) => d >= todayKey);
+          } else {
+            const resolvedTarget = resolveTargetDateKeys(targetText, new Date(), weekDates.map(getDateKey));
+            const targetPool = (resolvedTarget.dateKeys && resolvedTarget.dateKeys.length > 0
+              ? resolvedTarget.dateKeys
+              : [nextProposals[0].date]).filter((d) => d >= todayKey);
+            prioritizedDates = [
+              ...targetPool.filter((d) => d > lastSeriesDate),
+              ...targetPool.filter((d) => d <= lastSeriesDate),
+            ];
+          }
 
           const targetHasExplicitTime = /\d{1,2}\s*(?::|點)|凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/.test(targetText);
           const preferredWindow = targetHasExplicitTime || moveHint?.periodWindow
@@ -1406,9 +1450,7 @@ export default function Home() {
             : null;
           let foundPlacement: { date: string; start: number; end: number } | null = null;
           for (const candidateDate of prioritizedDates) {
-            const busy = calendarItems
-              .filter((entry) => entry.date === candidateDate && !entry.masked && entry.id !== matchedSource.id && !(entry.group && hiddenIds.includes(entry.id)))
-              .map(({ start, end }) => ({ start, end }));
+            const busy = busyForDate(candidateDate);
             const minStart = candidateDate === todayKey
               ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
               : DAY_START;
@@ -1661,8 +1703,25 @@ export default function Home() {
       if (schedulingFailed) {
         const preferredResult = buildPreferredPlan(text);
         if (preferredResult.success) {
-          const preferred = toProposals(preferredResult.proposals);
-          const conflicts = getSchedulingConflicts(preferred);
+          let preferred = toProposals(preferredResult.proposals);
+          const conflictMoveSource = findMoveSourceItem(text);
+          if (conflictMoveSource && preferred.length === 1) {
+            const sourceDuration = conflictMoveSource.end - conflictMoveSource.start;
+            const moveConnector = text.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);
+            const targetText = moveConnector && moveConnector.index !== undefined
+              ? text.slice(moveConnector.index + moveConnector[0].length)
+              : text;
+            const hasExplicitDur = /(?:\d{1,2}\s*(?::\d{2}|點半?)\s*(?:到|至|-|–|—|~|～)\s*\d{1,2})|(?:小時|鐘頭|分鐘)/.test(targetText);
+            const duration = hasExplicitDur ? (preferred[0].end - preferred[0].start) : sourceDuration;
+            preferred = [{
+              ...preferred[0],
+              title: conflictMoveSource.title,
+              category: conflictMoveSource.category,
+              end: Math.min(24, preferred[0].start + duration),
+            }];
+            setMoveSourceTarget(conflictMoveSource);
+          }
+          const conflicts = getSchedulingConflicts(preferred).filter((c) => c.id !== conflictMoveSource?.id);
           if (conflicts.length > 0) {
             const alternatives = getNearTermAlternatives(preferred);
             const canReplace = mode === "personal"
@@ -2090,6 +2149,41 @@ export default function Home() {
     const { data: authData } = await supabase.auth.getUser();
     if (!authData.user) { showToast(t("toast.loginToSaveAi")); return; }
     const category = categories.find((entry) => entry.name === item.category) ?? categories[0];
+
+    if (target.group) {
+      const startIso = new Date(`${item.date}T${formatTime(item.start)}:00`).toISOString();
+      const endIso = new Date(`${item.date}T${formatTime(item.end)}:00`).toISOString();
+      const { data: updatedRows, error: updateErr } = await supabase
+        .from("app_group_events")
+        .update({ title: item.title, start_at: startIso, end_at: endIso })
+        .eq("id", target.id)
+        .select("id");
+      if (!updateErr && updatedRows?.length) {
+        confirmedProposalSignatures.current.add(signature);
+        setUserItems((current) => current.map((entry) => entry.id === target.id
+          ? { ...entry, title: item.title, date: item.date, start: item.start, end: item.end, fixed: undefined }
+          : entry));
+      } else {
+        const { data: insertedRows, error: insertErr } = await supabase
+          .from("app_group_events")
+          .insert({ group_id: target.groupId, title: item.title, start_at: startIso, end_at: endIso })
+          .select("id");
+        if (insertErr || !insertedRows?.length) {
+          showToast(t("toast.groupPlanFail", { msg: insertErr?.message ?? updateErr?.message ?? t("common.countMismatch") }));
+          return;
+        }
+        saveHidden([...new Set([...hiddenIds, target.id])]);
+        confirmedProposalSignatures.current.add(signature);
+        setUserItems((current) => [...current, { ...item, id: insertedRows[0].id }]);
+      }
+      setCalendarAnchorKey(item.date);
+      setProposal(null);
+      setReplacementTarget(null);
+      setMoveSourceTarget(null);
+      showToast(t("toast.groupPlanSaved"));
+      return;
+    }
+
     const { data, error } = await supabase
       .from("events")
       .update({
@@ -2152,7 +2246,8 @@ export default function Home() {
       return;
     }
     if (moveSourceTarget && proposal.length === 1) {
-      const conflicts = getConflictingItems(proposal).filter((entry) => entry.id !== moveSourceTarget.id);
+      const conflicts = (mode === "group" ? getSchedulingConflicts(proposal) : getConflictingItems(proposal))
+        .filter((entry) => entry.id !== moveSourceTarget.id);
       if (conflicts.length > 0) {
         showToast(t("toast.conflict"));
         return;
