@@ -1326,11 +1326,14 @@ export default function Home() {
   function findMoveSourceItem(text: string): ScheduleItem | null {
     const moveHint = extractMoveSourceHint(text);
     if (!moveHint) return null;
-    const coreTitle = moveHint.title.replace(/(?:複習|預習|課程|課|計畫|計劃|活動|行程)+$/g, "").trim();
+    const normTitle = (s: string) => s.normalize("NFKC").replace(/[\s:：•·●▪◦🔒]+/gu, "").toLowerCase();
+    const hintNorm = normTitle(moveHint.title);
+    const coreNorm = normTitle(moveHint.title.replace(/(?:複習|預習|課程|課|計畫|計劃|活動|行程)+$/g, ""));
     const matchesTitle = (entryTitle: string) => {
-      if (!moveHint.title) return true;
-      if (entryTitle.includes(moveHint.title) || moveHint.title.includes(entryTitle)) return true;
-      if (coreTitle.length >= 2 && (entryTitle.includes(coreTitle) || coreTitle.includes(entryTitle))) return true;
+      if (!hintNorm) return true;
+      const entryNorm = normTitle(entryTitle);
+      if (entryNorm.includes(hintNorm) || hintNorm.includes(entryNorm)) return true;
+      if (coreNorm.length >= 2 && (entryNorm.includes(coreNorm) || coreNorm.includes(entryNorm))) return true;
       return false;
     };
     return userItems.find((entry) => {
