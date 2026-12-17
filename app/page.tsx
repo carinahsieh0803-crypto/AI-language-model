@@ -612,6 +612,13 @@ export default function Home() {
   }
   const [pendingSlotConflict, setPendingSlotConflict] = useState<PendingSlotConflict | null>(null);
   const [replacementTarget, setReplacementTarget] = useState<ScheduleItem | null>(null);
+  const [showOldEventRescheduleTable, setShowOldEventRescheduleTable] = useState(false);
+  const [rescheduleOldEventTo, setRescheduleOldEventTo] = useState<{
+    target: ScheduleItem;
+    date: string;
+    start: number;
+    end: number;
+  } | null>(null);
   const [moveSourceTarget, setMoveSourceTarget] = useState<ScheduleItem | null>(null);
   const [availabilityQueries, setAvailabilityQueries] = useState<Record<AssistantScope, AvailabilityQuery | null>>({
     personal: null,
@@ -2142,10 +2149,44 @@ export default function Home() {
     setProposal(proposals);
   }
 
+  function getFreeSlotsForOldEvent(target: ScheduleItem, newProposal: Proposal) {
+    const duration = target.end - target.start;
+    const slots: { date: string; start: number; end: number }[] = [];
+    const baseDate = parseDateKey(target.date >= todayKey ? target.date : todayKey);
+    const now = new Date();
+    const nowHour = now.getHours() + now.getMinutes() / 60;
+    for (let offset = 0; offset < 5 && slots.length < 6; offset += 1) {
+      const date = new Date(baseDate);
+      date.setDate(baseDate.getDate() + offset);
+      const dateKey = getDateKey(date);
+      const busy = calendarItems
+        .filter((entry) => entry.date === dateKey && !entry.masked && entry.id !== target.id && !(entry.group && hiddenIds.includes(entry.id)))
+        .map(({ start, end }) => ({ start, end }));
+      if (newProposal.date === dateKey) {
+        busy.push({ start: newProposal.start, end: newProposal.end });
+      }
+      const minStart = dateKey === todayKey ? Math.max(DAY_START, nowHour) : DAY_START;
+      const daySlots = [
+        ...findAvailableRanges(busy, { start: Math.max(8, minStart), end: 24 }, duration),
+        ...(minStart < 8 ? findAvailableRanges(busy, { start: minStart, end: 8 }, duration) : []),
+      ];
+      for (const s of daySlots) {
+        const start = Math.ceil(s.start * 2) / 2;
+        if (start + duration <= s.end && start + duration <= 24 && !isPastSchedule(dateKey, start)) {
+          slots.push({ date: dateKey, start, end: start + duration });
+          if (slots.length >= 6) break;
+        }
+      }
+    }
+    return slots;
+  }
+
   function keepRequestedConflictTime() {
     if (!pendingSlotConflict?.canReplace) return;
     setLastRequest({ text: pendingSlotConflict.requestText, rejected: [] });
     setReplacementTarget(pendingSlotConflict.conflicts[0]);
+    setShowOldEventRescheduleTable(false);
+    setRescheduleOldEventTo(null);
     setPendingSlotConflict(null);
     setProposal(pendingSlotConflict.preferred);
   }
@@ -2309,6 +2350,61 @@ export default function Home() {
         return;
       }
       await replaceConflictingEvent(moveSourceTarget, proposal[0], signature);
+      return;
+    }
+    if (rescheduleOldEventTo) {
+      const conflicts = getConflictingItems(proposal).filter((entry) => entry.id !== rescheduleOldEventTo.target.id);
+      if (conflicts.length > 0) {
+        showToast(t("toast.conflict"));
+        return;
+      }
+      const { data: authData } = await supabase.auth.getUser();
+      if (!authData.user) { showToast(t("toast.loginToSaveAi")); return; }
+      const { error: moveError } = await supabase
+        .from("events")
+        .update({
+          start_at: new Date(`${rescheduleOldEventTo.date}T${formatTime(rescheduleOldEventTo.start)}:00`).toISOString(),
+          end_at: new Date(`${rescheduleOldEventTo.date}T${formatTime(rescheduleOldEventTo.end)}:00`).toISOString(),
+        })
+        .eq("id", rescheduleOldEventTo.target.id)
+        .eq("owner_id", authData.user.id);
+      if (moveError) {
+        showToast(t("x.conflictReplacementFail", { msg: moveError.message }));
+        return;
+      }
+      const rows = proposal.map((item) => {
+        const category = categories.find((entry) => entry.name === item.category) ?? categories[0];
+        return {
+          owner_id: authData.user!.id,
+          category_id: category?.id ?? null,
+          title: item.title,
+          start_at: new Date(`${item.date}T${formatTime(item.start)}:00`).toISOString(),
+          end_at: new Date(`${item.date}T${formatTime(item.end)}:00`).toISOString(),
+          is_group_public: false,
+        };
+      });
+      const { data: savedRows, error: insertError } = await supabase.from("events").insert(rows).select("id");
+      if (insertError || !savedRows || savedRows.length !== proposal.length) {
+        showToast(t("toast.aiPlanFail", { msg: insertError?.message ?? t("common.countMismatch") }));
+        return;
+      }
+      confirmedProposalSignatures.current.add(signature);
+      setUserItems((current) => [
+        ...current.map((entry) => entry.id === rescheduleOldEventTo.target.id
+          ? { ...entry, date: rescheduleOldEventTo.date, start: rescheduleOldEventTo.start, end: rescheduleOldEventTo.end }
+          : entry),
+        ...proposal.map((item, index) => ({
+          ...item,
+          category: categories.some((entry) => entry.name === item.category) ? item.category : categories[0]?.name ?? item.category,
+          id: savedRows[index].id,
+        })),
+      ]);
+      setCalendarAnchorKey(proposal[0].date);
+      setProposal(null);
+      setReplacementTarget(null);
+      setRescheduleOldEventTo(null);
+      setShowOldEventRescheduleTable(false);
+      showToast(t("x.rescheduleSaved"));
       return;
     }
     if (replacementTarget) {
@@ -2793,6 +2889,8 @@ export default function Home() {
   function cancelProposal() {
     setProposal(null);
     setReplacementTarget(null);
+    setShowOldEventRescheduleTable(false);
+    setRescheduleOldEventTo(null);
     setMoveSourceTarget(null);
     setPendingSlotConflict(null);
   }
@@ -3297,8 +3395,76 @@ export default function Home() {
                 <div className="proposal-heading"><span><Icon name="sparkles" size={16} />{t("proposal.title")}</span><button onClick={cancelProposal} aria-label={t("proposal.cancelAria")}><Icon name="close" size={15} /></button></div>
                 <p className="proposal-note">{t("proposal.note")}</p>
                 {replacementTarget && (
+                  <>
+                    <p className="proposal-note">
+                      {t("x.replacementNotice", { title: titleOf(replacementTarget) })}
+                    </p>
+                    <p className="proposal-note">
+                      {`要把原定行程「${titleOf(replacementTarget)}」改到其他有空的時間嗎？`}
+                    </p>
+                    <div className="proposal-actions" style={{ justifyContent: "flex-start", marginBottom: 8 }}>
+                      <button
+                        type="button"
+                        className="proposal-cancel"
+                        onClick={() => setShowOldEventRescheduleTable(true)}
+                      >
+                        要，改時間
+                      </button>
+                      <button
+                        type="button"
+                        className="proposal-cancel"
+                        onClick={() => {
+                          setShowOldEventRescheduleTable(false);
+                          setRescheduleOldEventTo(null);
+                        }}
+                      >
+                        不要，直接刪除原行程
+                      </button>
+                    </div>
+                    {showOldEventRescheduleTable && proposal[0] && (() => {
+                      const freeSlots = getFreeSlotsForOldEvent(replacementTarget, proposal[0]);
+                      return freeSlots.length === 0 ? (
+                        <p className="proposal-note">近幾天沒有找到其他空檔，將直接刪除原行程。</p>
+                      ) : (
+                        <div className="proposal-table-wrap">
+                          <table className="reschedule-options-table proposal-summary-table">
+                            <thead>
+                              <tr>
+                                <th scope="col">{t("proposal.tableDate")}</th>
+                                <th scope="col">{t("proposal.tableTime")}</th>
+                                <th scope="col">{t("proposal.tableAction")}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {freeSlots.map((slot, idx) => (
+                                <tr key={`${slot.date}-${slot.start}-${idx}`}>
+                                  <td>{dateWithYearLabel(parseDateKey(slot.date))}（{weekdayLabel(parseDateKey(slot.date))}）</td>
+                                  <td>{formatTime(slot.start)}–{formatTime(slot.end)}</td>
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="proposal-cancel"
+                                      onClick={() => {
+                                        setRescheduleOldEventTo({ target: replacementTarget, ...slot });
+                                        setReplacementTarget(null);
+                                        setShowOldEventRescheduleTable(false);
+                                      }}
+                                    >
+                                      {t("x.slotChoose")}
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+                {rescheduleOldEventTo && (
                   <p className="proposal-note">
-                    {t("x.replacementNotice", { title: titleOf(replacementTarget) })}
+                    {`原定行程「${titleOf(rescheduleOldEventTo.target)}」將改到 ${dateWithYearLabel(parseDateKey(rescheduleOldEventTo.date))}（${weekdayLabel(parseDateKey(rescheduleOldEventTo.date))}）${formatTime(rescheduleOldEventTo.start)}–${formatTime(rescheduleOldEventTo.end)}（兩筆行程都會保留）。`}
                   </p>
                 )}
                 {moveSourceTarget && proposal.length === 1 && (
