@@ -390,19 +390,49 @@ export function createRiriMcpServer() {
     (args, context) => {
       const dateKeys = Array.isArray(args.dateKeys) ? args.dateKeys.map(String) : null;
       const keyword = typeof args.keyword === "string" ? args.keyword.trim() : "";
+      const fallbackKeyword = keyword.endsWith("課") && keyword.length >= 2 ? keyword.slice(0, -1) : "";
+      const matchesKeyword = (title: string, category?: string) => {
+        if (!keyword) return true;
+        if (title.includes(keyword) || (category?.includes(keyword) ?? false)) return true;
+        if (fallbackKeyword && (title.includes(fallbackKeyword) || (category?.includes(fallbackKeyword) ?? false))) return true;
+        return false;
+      };
       const events = (context.events ?? [])
         .filter((item) => !item.masked)
         .filter((item) => !dateKeys || dateKeys.length === 0 || dateKeys.includes(item.date))
-        .filter((item) => !keyword || item.title.includes(keyword) || (item.category?.includes(keyword) ?? false))
+        .filter((item) => matchesKeyword(item.title, item.category))
         .sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
 
       const formatHour = (h: number) => {
         const mins = Math.round(h * 60);
         return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
       };
-      const summary = events.length === 0
-        ? (keyword ? `沒有「${keyword}」行程。` : "這個範圍內目前沒有任何行程。")
-        : `共有 ${events.length} 個行程：\n${events.slice(0, 8).map((e) => `• ${e.date} ${formatHour(e.start)}–${formatHour(e.end)}｜${e.title}`).join("\n")}${events.length > 8 ? `\n（另有 ${events.length - 8} 筆行程）` : ""}`;
+
+      let summary: string;
+      if (events.length === 0) {
+        summary = keyword ? `沒有「${keyword}」行程。` : "這個範圍內目前沒有任何行程。";
+      } else if (keyword && dateKeys && dateKeys.length > 1) {
+        const orderedDates = [...new Set(dateKeys)].sort();
+        const hasMissingDate = orderedDates.some((d) => !events.some((e) => e.date === d));
+        if (hasMissingDate) {
+          const lines: string[] = [];
+          for (const date of orderedDates) {
+            const dayEvents = events.filter((e) => e.date === date);
+            if (dayEvents.length === 0) {
+              lines.push(`• ${date}｜沒有「${keyword}」行程`);
+            } else {
+              for (const e of dayEvents) {
+                lines.push(`• ${e.date} ${formatHour(e.start)}–${formatHour(e.end)}｜${e.title}`);
+              }
+            }
+          }
+          summary = `共有 ${events.length} 個行程：\n${lines.join("\n")}`;
+        } else {
+          summary = `共有 ${events.length} 個行程：\n${events.slice(0, 8).map((e) => `• ${e.date} ${formatHour(e.start)}–${formatHour(e.end)}｜${e.title}`).join("\n")}${events.length > 8 ? `\n（另有 ${events.length - 8} 筆行程）` : ""}`;
+        }
+      } else {
+        summary = `共有 ${events.length} 個行程：\n${events.slice(0, 8).map((e) => `• ${e.date} ${formatHour(e.start)}–${formatHour(e.end)}｜${e.title}`).join("\n")}${events.length > 8 ? `\n（另有 ${events.length - 8} 筆行程）` : ""}`;
+      }
 
       return okResult(summary, { events });
     },
