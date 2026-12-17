@@ -416,7 +416,28 @@ export async function runButlerWithMcp(options: {
     };
   }
 
-  if (/今天.*(?:幾月幾號|幾月幾日|日期|星期幾)|現在.*日期/.test(text) && hasTool("get_current_date")) {
+  const relativeDateQuestionMatch = !/安排|排程|排入|新增|預留/.test(text)
+    ? text.match(/^(?:請問)?\s*(大後天|後天|明天|昨天|前天)\s*(?:是)?\s*(?:幾月幾號|幾月幾日|幾號|幾日|星期幾|禮拜幾|週幾|周幾|哪一天|哪天)[嗎呢啊？?]?$/)
+    : null;
+  if (relativeDateQuestionMatch) {
+    const word = relativeDateQuestionMatch[1];
+    const offset = word === "大後天" ? 3 : word === "後天" ? 2 : word === "明天" ? 1 : word === "昨天" ? -1 : -2;
+    const target = parseDateKey(getDateKey(now));
+    target.setDate(target.getDate() + offset);
+    const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+    const reply = `${word}是 ${target.getFullYear()} 年 ${target.getMonth() + 1} 月 ${target.getDate()} 日（星期${weekdays[target.getDay()]}）。`;
+    return {
+      reply: formatReplyWithPersona(reply, persona),
+      discoveredTools,
+      toolRecords,
+    };
+  }
+
+  if (
+    (/(?:今天|今日|現在).*(?:幾月幾號|幾月幾日|幾號|幾日|哪一天|哪天|什麼日子|日期|星期幾|禮拜幾|週幾|周幾)|^(?:請問)?(?:今天|今日)?(?:是)?(?:幾月幾號|幾月幾日|幾號|幾日|星期幾|禮拜幾|週幾|周幾)[嗎呢啊？?]?$/.test(text))
+    && !/安排|排程|排入|新增|預留/.test(text)
+    && hasTool("get_current_date")
+  ) {
     const { result, record } = await options.mcpClient.callTool("get_current_date", {});
     toolRecords.push(record);
     const baseReply = result.content[0]?.text ?? "";

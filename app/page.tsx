@@ -96,7 +96,7 @@ type PendingSlotConflict = {
   canReplace: boolean;
   requestText: string;
 };
-type ModalName = "event" | "category" | "group" | "rename-group" | "join" | "persona" | null;
+type ModalName = "event" | "category" | "group" | "rename-group" | "join" | "persona" | "settings" | null;
 type ButlerRequest = { text: string; rejected: { date: string; start: number; end: number }[] };
 type AvailabilityQuery = {
   dateKeys: string[];
@@ -619,6 +619,23 @@ export default function Home() {
   });
   const lastAvailabilityQuery = availabilityQueries[mode];
   const [toast, setToast] = useState("");
+  const [fontScale, setFontScale] = useState(() => {
+    if (typeof window === "undefined") return 1;
+    try {
+      const saved = Number(window.localStorage.getItem("riri_ui_font_scale"));
+      return Number.isFinite(saved) && saved >= 1 && saved <= 1.55 ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+  useEffect(() => {
+    document.documentElement.style.setProperty("--ui-font-scale", String(fontScale));
+    try {
+      window.localStorage.setItem("riri_ui_font_scale", String(fontScale));
+    } catch {
+      // 忽略無法寫入瀏覽器儲存空間的情況
+    }
+  }, [fontScale]);
   const [eventTitle, setEventTitle] = useState("");
   const [eventCategory, setEventCategory] = useState("學習");
   const [eventDay, setEventDay] = useState("");
@@ -2864,7 +2881,7 @@ export default function Home() {
             </div>
             <span className="demo-badge"><span />{t("topbar.demo")}</span>
             <button className="icon-button top-icon" aria-label={t("topbar.search")}><Icon name="search" /></button>
-            <button className="icon-button top-icon notification-button" aria-label={t("topbar.notifications")}><Icon name="bell" /><i /></button>
+            <button type="button" className="icon-button top-icon" aria-label="字體大小設定" title="字體大小設定" onClick={() => setModal("settings")}><Icon name="settings" /></button>
             <span className="top-divider" />
             <button className="profile-avatar top-avatar" aria-label={t("topbar.profile")}>{userName.slice(0, 1)}</button>
             <LogoutButton />
@@ -3577,9 +3594,43 @@ export default function Home() {
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <div className="modal-header">
-              <div><div className="modal-eyebrow">{modal === "event" ? t("modal.event.eyebrow") : modal === "category" ? t("modal.category.eyebrow") : modal === "persona" ? t("modal.persona.eyebrow") : modal === "rename-group" ? t("x.renameEyebrow") : t("modal.group.eyebrow")}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? t("modal.event.edit") : t("modal.event.new")) : modal === "category" ? (editingCategoryId ? t("modal.category.edit") : t("modal.category.new")) : modal === "persona" ? (personaView === "form" ? (editingPersonaId ? t("x.pEdit") : t("x.pNew")) : t("x.pPickerTitle")) : modal === "rename-group" ? t("x.renameTitle") : modal === "join" ? t("modal.join.title") : t("modal.group.title")}</h2></div>
+              <div><div className="modal-eyebrow">{modal === "event" ? t("modal.event.eyebrow") : modal === "category" ? t("modal.category.eyebrow") : modal === "persona" ? t("modal.persona.eyebrow") : modal === "settings" ? "介面設定" : modal === "rename-group" ? t("x.renameEyebrow") : t("modal.group.eyebrow")}</div><h2 id="modal-title">{modal === "event" ? (editingEventId ? t("modal.event.edit") : t("modal.event.new")) : modal === "category" ? (editingCategoryId ? t("modal.category.edit") : t("modal.category.new")) : modal === "persona" ? (personaView === "form" ? (editingPersonaId ? t("x.pEdit") : t("x.pNew")) : t("x.pPickerTitle")) : modal === "settings" ? "調整字體大小" : modal === "rename-group" ? t("x.renameTitle") : modal === "join" ? t("modal.join.title") : t("modal.group.title")}</h2></div>
               <button className="icon-button subtle" onClick={() => setModal(null)} aria-label={t("common.close")}><Icon name="close" /></button>
             </div>
+            {modal === "settings" && (
+              <div className="modal-form">
+                <p className="modal-description">調整右側對話框與行事曆行程編輯表格的字體大小（最小為原本大小，最大可與「當你需要時，門就會出現」相同）。</p>
+                <div style={{ display: "grid", gap: 8 }}>
+                  <span style={{ fontSize: "calc(11px * var(--ui-font-scale, 1))", fontWeight: 600, color: "var(--muted)" }}>字體大小</span>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+                    {[
+                      { label: "小", scale: 1 },
+                      { label: "中", scale: 1.25 },
+                      { label: "大", scale: 1.55 },
+                    ].map((preset) => {
+                      const active = Math.abs(fontScale - preset.scale) < 0.05;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          className={active ? "button primary" : "button secondary"}
+                          style={{ margin: 0, justifyContent: "center" }}
+                          onClick={() => {
+                            setFontScale(preset.scale);
+                            document.documentElement.style.setProperty("--ui-font-scale", String(preset.scale));
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="modal-actions">
+                  <button type="button" className="button primary" onClick={() => setModal(null)}>完成</button>
+                </div>
+              </div>
+            )}
             {modal === "event" && (
               <form className="modal-form" onSubmit={saveEvent}>
                 <label>{t("form.eventTitle")}<input autoFocus value={eventTitle} onChange={(event) => setEventTitle(event.target.value)} placeholder={t("form.eventTitlePh")} /></label>
