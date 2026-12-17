@@ -1338,8 +1338,40 @@ export default function Home() {
         )) ?? null
         : null;
       setMoveSourceTarget(matchedSource);
+      let nextProposals = toProposals(output.proposals);
+      if (matchedSource && moveHint?.direction && nextProposals.length === 1) {
+        const duration = matchedSource.end - matchedSource.start;
+        const targetDate = matchedSource.date;
+        const busy = calendarItems
+          .filter((entry) => entry.date === targetDate && !entry.masked && entry.id !== matchedSource.id && !(entry.group && hiddenIds.includes(entry.id)))
+          .map(({ start, end }) => ({ start, end }));
+        const minStart = targetDate === todayKey
+          ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
+          : DAY_START;
+        const windowRange = moveHint.direction === "earlier"
+          ? { start: Math.max(8, minStart), end: matchedSource.start }
+          : { start: Math.max(matchedSource.end, minStart), end: 24 };
+        const fallbackRange = moveHint.direction === "earlier"
+          ? { start: minStart, end: matchedSource.start }
+          : null;
+        const candidates = findAvailableRanges(busy, windowRange, duration);
+        const slot = moveHint.direction === "earlier"
+          ? (candidates.at(-1) ?? (fallbackRange ? findAvailableRanges(busy, fallbackRange, duration).at(-1) : undefined))
+          : candidates[0];
+        if (slot) {
+          const shiftedStart = moveHint.direction === "earlier" ? slot.end - duration : slot.start;
+          nextProposals = [{
+            ...nextProposals[0],
+            title: matchedSource.title,
+            category: matchedSource.category,
+            date: targetDate,
+            start: shiftedStart,
+            end: shiftedStart + duration,
+          }];
+        }
+      }
       setLastRequest({ text: userText, rejected: [] });
-      setProposal(toProposals(output.proposals));
+      setProposal(nextProposals);
     }
   }
 

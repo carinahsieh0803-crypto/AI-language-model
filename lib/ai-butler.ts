@@ -236,11 +236,12 @@ function parseSingleSegment(segment: string, now: Date, inherited: When) {
     rest = rest.replace(timeMatch[0], " ");
   }
 
-  const filler = "接下來|原先|原本|原行程|固定|一定要|必須|硬要|就要|無論如何|不可更動|不可調整|請|麻煩|可以|能不能|能|幫我們|幫我|幫忙|幫|替我|我想要|我想|我要|我|想要|需要|安排|排程|排入|排(?!球|練|舞)|排掉|預留|新增|加入|找一個|找個|找一段|找|給|時間|時段|其他時間段|其他時間|其他時段|改到|移到|挪到|行事曆|行程|把|一下|一段|一個|在|的|去|要|有";
+  const shiftPattern = "(?:改早一點|改早|早一點|早點|提早|提前|往前|改晚一點|改晚|晚一點|晚點|延後|推遲|往後)";
+  const filler = `接下來|原先|原本|原行程|固定|一定要|必須|硬要|就要|無論如何|不可更動|不可調整|請|麻煩|可以|能不能|能|幫我們|幫我|幫忙|幫|替我|我想要|我想|我要|我|想要|需要|安排|排程|排入|排(?!球|練|舞)|排掉|預留|新增|加入|找一個|找個|找一段|找|給|時間|時段|其他時間段|其他時間|其他時段|改到|移到|挪到|行事曆|行程|把|一下|一段|一個|在|的|去|要|有|${shiftPattern}`;
   let title = rest
     .replace(/\s+/g, " ")
     .replace(new RegExp(`^(?:${filler}|\\s|[。.!?:])+`), "")
-    .replace(new RegExp(`(?:幫我們安排|幫我們排|幫我安排|幫我排|幫我|安排|排程|排入|時間|時段|行程|的|吧|嗎|喔|一下|\\s|[。.!?:])+$`), "")
+    .replace(new RegExp(`(?:幫我們安排|幫我們排|幫我安排|幫我排|幫我|安排|排程|排入|時間|時段|行程|${shiftPattern}|的|吧|嗎|喔|一下|\\s|[。.!?:])+$`), "")
     .trim();
   if (itemCount) {
     title = title
@@ -301,18 +302,33 @@ export function extractMoveSourceHint(input: string, now = new Date()): {
   date?: string;
   periodWindow?: TimeRange;
   start?: number;
+  direction?: "earlier" | "later";
 } | null {
   const normalized = input.normalize("NFKC");
   const moveMatch = normalized.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);
-  if (!moveMatch || moveMatch.index === undefined) return null;
-  const sourcePart = normalized.slice(0, moveMatch.index);
-  const parsed = parseSingleSegment(sourcePart, now, {});
-  return {
-    title: parsed.title,
-    date: parsed.when.dates?.[0],
-    periodWindow: periodWindow(parsed.when.period),
-    start: parsed.start,
-  };
+  if (moveMatch && moveMatch.index !== undefined) {
+    const sourcePart = normalized.slice(0, moveMatch.index);
+    const parsed = parseSingleSegment(sourcePart, now, {});
+    return {
+      title: parsed.title,
+      date: parsed.when.dates?.[0],
+      periodWindow: periodWindow(parsed.when.period),
+      start: parsed.start,
+    };
+  }
+  const earlierMatch = normalized.match(/(?:改早一點|改早|早一點|早點|提早|提前|往前)/);
+  const laterMatch = normalized.match(/(?:改晚一點|改晚|晚一點|晚點|延後|推遲|往後)/);
+  if (earlierMatch || laterMatch) {
+    const parsed = parseSingleSegment(normalized, now, {});
+    return {
+      title: parsed.title,
+      date: parsed.when.dates?.[0],
+      periodWindow: periodWindow(parsed.when.period),
+      start: parsed.start,
+      direction: earlierMatch ? "earlier" : "later",
+    };
+  }
+  return null;
 }
 
 export const PERIOD_GUIDE = "上午 06:00–12:00、中午 11:00–14:00、下午 12:00–18:00、傍晚 17:00–20:00、晚上 18:00–24:00";
