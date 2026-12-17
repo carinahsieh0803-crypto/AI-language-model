@@ -1052,7 +1052,14 @@ export default function Home() {
   }
 
   async function deleteEvent() {
-    if (!editingEventId || !window.confirm(t("confirm.deleteEvent"))) return;
+    if (!editingEventId) return;
+    const editing = userItems.find((item) => item.id === editingEventId);
+    if (editing?.group) {
+      await removeItem(editing);
+      setModal(null);
+      return;
+    }
+    if (!window.confirm(t("confirm.deleteEvent"))) return;
     const { data, error } = await supabase.from("events").delete().eq("id", editingEventId).select("id");
     if (error || !data?.length) { showToast(t("toast.deleteFail", { msg: error?.message ?? t("common.noDeletePerm") })); return; }
     setUserItems((current) => current.filter((item) => item.id !== editingEventId));
@@ -1115,8 +1122,8 @@ export default function Home() {
     }
     const conflictingItems = calendarItems
       .filter((item) => item.date === selectedDate && item.id !== editingEventId
-        && (mode === "group" && !editing
-          ? item.group && item.groupId === activeGroup?.id
+        && ((mode === "group" && !editing) || editing?.group
+          ? item.group && item.groupId === (editing?.groupId ?? activeGroup?.id) && !hiddenIds.includes(item.id)
           : !item.group && !item.masked))
       .map(({ start: itemStart, end: itemEnd }) => ({ start: itemStart, end: itemEnd }));
     const conflict = hasTimeConflict({ start, end }, conflictingItems);
@@ -1143,6 +1150,38 @@ export default function Home() {
       setEventTitle("");
       setModal(null);
       showToast(t("toast.groupEventSaved"));
+      return;
+    }
+    if (editing?.group) {
+      const startIso = new Date(`${selectedDate}T${eventStart}:00`).toISOString();
+      const endIso = new Date(`${selectedDate}T${endClock}:00`).toISOString();
+      const { data, error: updateError } = await supabase
+        .from("app_group_events")
+        .update({ title, start_at: startIso, end_at: endIso })
+        .eq("id", editing.id)
+        .select("id");
+      if (!updateError && data?.length) {
+        setUserItems((current) => current.map((item) => item.id === editing.id
+          ? { ...item, title, date: selectedDate, start, end } : item));
+      } else {
+        const { data: inserted, error: insertError } = await supabase
+          .from("app_group_events")
+          .insert({ group_id: editing.groupId, title, start_at: startIso, end_at: endIso })
+          .select("id")
+          .single();
+        if (insertError || !inserted) {
+          showToast(t("toast.editFail", { msg: insertError?.message ?? updateError?.message ?? t("common.noEditPerm") }));
+          return;
+        }
+        saveHidden([...new Set([...hiddenIds, editing.id])]);
+        setUserItems((current) => [...current, {
+          id: inserted.id, title, category: "小組行程", date: selectedDate, start, end,
+          group: true, groupId: editing.groupId,
+        }]);
+      }
+      setCalendarAnchorKey(selectedDate);
+      setModal(null);
+      showToast(t("toast.eventEdited"));
       return;
     }
     const selectedCategory = categories.find((item) => item.name === eventCategory);
@@ -3032,8 +3071,7 @@ export default function Home() {
                               ? { backgroundColor: color.softColor, borderLeftColor: color.color }
                               : neonCardStyle(neonColor(item, categories, house))),
                           }}
-                          onClick={() => item.masked ? showToast(t("cal.privacyToast"))
-                            : item.group ? void removeItem(item) : openEditEvent(item)}
+                          onClick={() => item.masked ? showToast(t("cal.privacyToast")) : openEditEvent(item)}
                         >
                           <span className="event-title" style={item.masked ? undefined : { color: `color-mix(in srgb, ${neonColor(item, categories, house)} 72%, #fff)`, textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{titleOf(item)}</span>
                           <span className="event-time" style={item.masked ? undefined : { color: "rgba(255, 255, 255, 0.72)", textShadow: "0 1px 2px rgba(0, 0, 0, 0.45)" }}>{formatTime(item.start)} – {formatTime(item.end)}</span>
@@ -3545,7 +3583,7 @@ export default function Home() {
             {modal === "event" && (
               <form className="modal-form" onSubmit={saveEvent}>
                 <label>{t("form.eventTitle")}<input autoFocus value={eventTitle} onChange={(event) => setEventTitle(event.target.value)} placeholder={t("form.eventTitlePh")} /></label>
-                {(mode === "personal" || editingEventId) && <label>{t("form.category")}<select value={eventCategory} onChange={(event) => setEventCategory(event.target.value)}>{categories.map((category) => <option key={category.id} value={category.name}>{catLabel(category.name)}</option>)}</select></label>}
+                {(mode === "personal" && !userItems.find((item) => item.id === editingEventId)?.group) && <label>{t("form.category")}<select value={eventCategory} onChange={(event) => setEventCategory(event.target.value)}>{categories.map((category) => <option key={category.id} value={category.name}>{catLabel(category.name)}</option>)}</select></label>}
                 <label>{t("form.date")}<input aria-label={t("form.date")} type="date" min={editingEventId ? undefined : todayKey} value={eventDay} onChange={(event) => {
                   const selectedDate = event.target.value;
                   setEventDay(selectedDate);
