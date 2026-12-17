@@ -401,7 +401,7 @@ export function createRiriMcpServer() {
         return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
       };
       const summary = events.length === 0
-        ? "這個範圍內目前沒有任何行程。"
+        ? (keyword ? `沒有「${keyword}」行程。` : "這個範圍內目前沒有任何行程。")
         : `共有 ${events.length} 個行程：\n${events.slice(0, 8).map((e) => `• ${e.date} ${formatHour(e.start)}–${formatHour(e.end)}｜${e.title}`).join("\n")}${events.length > 8 ? `\n（另有 ${events.length - 8} 筆行程）` : ""}`;
 
       return okResult(summary, { events });

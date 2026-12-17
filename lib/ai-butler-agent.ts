@@ -106,14 +106,14 @@ export function resolveTargetDateKeys(
   const todayKey = getDateKey(now);
   const today = parseDateKey(todayKey);
 
-  const rangeMatch = text.match(/(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?\s*(?:到|至|~|～|-|–|—)\s*(?:(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*)?(\d{1,2})\s*[日號]?/);
+  const rangeMatch = text.match(/(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})|(\d{1,2})\s*(?:月|\/)\s*(\d{1,2}))\s*[日號]?\s*(?:到|至|~|～|-|–|—)\s*(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})|(?:(\d{1,2})\s*(?:月|\/)\s*)?(\d{1,2}))\s*[日號]?/);
   if (rangeMatch) {
     const y1 = rangeMatch[1] ? Number(rangeMatch[1]) : undefined;
-    const m1 = Number(rangeMatch[2]);
-    const d1 = Number(rangeMatch[3]);
-    const y2 = rangeMatch[4] ? Number(rangeMatch[4]) : y1;
-    const m2 = rangeMatch[5] ? Number(rangeMatch[5]) : m1;
-    const d2 = Number(rangeMatch[6]);
+    const m1 = Number(rangeMatch[2] ?? rangeMatch[4]);
+    const d1 = Number(rangeMatch[3] ?? rangeMatch[5]);
+    const y2 = rangeMatch[6] ? Number(rangeMatch[6]) : y1;
+    const m2 = Number(rangeMatch[7] ?? rangeMatch[9] ?? m1);
+    const d2 = Number(rangeMatch[8] ?? rangeMatch[10]);
     const start = resolveExamDateKey(m1, d1, now, y1);
     const end = resolveExamDateKey(m2, d2, now, y2);
     if (start && end && start <= end) {
@@ -125,8 +125,8 @@ export function resolveTargetDateKeys(
     }
   }
 
-  const explicitDates = [...text.matchAll(/(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?/g)]
-    .map((m) => resolveExamDateKey(Number(m[2]), Number(m[3]), now, m[1] ? Number(m[1]) : undefined))
+  const explicitDates = [...text.matchAll(/(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})|(\d{1,2})\s*(?:月|\/)\s*(\d{1,2}))\s*[日號]?/g)]
+    .map((m) => resolveExamDateKey(Number(m[2] ?? m[4]), Number(m[3] ?? m[5]), now, m[1] ? Number(m[1]) : undefined))
     .filter((key): key is string => Boolean(key));
   if (explicitDates.length > 0) {
     const unique = [...new Set(explicitDates)].sort();
@@ -437,11 +437,19 @@ export async function runButlerWithMcp(options: {
     };
   }
 
-  if (/有什麼行程|有什麼安排|行程表|課表|查.*行程|看.*行程|行事曆有|(?:今天|明天|後天|大後天|(?:這|本|下|下下)?(?:週|周|星期|禮拜)[一二三四五六日天]?|週末|周末)要幹嘛/.test(text) && hasTool("list_events")) {
+  if (/有什麼.*行程|有沒有.*行程|有什麼安排|行程表|課表|查.*行程|看.*行程|行事曆有|(?:今天|明天|後天|大後天|(?:這|本|下|下下)?(?:週|周|星期|禮拜)[一二三四五六日天]?|週末|周末)要幹嘛/.test(text) && hasTool("list_events")) {
     const resolved = resolveTargetDateKeys(text, now, options.viewDateKeys);
+    const keyword = text
+      .replace(/(?:\d{4}\s*[-/年]\s*)?\d{1,2}\s*[-/月]\s*\d{1,2}\s*[日號]?/g, " ")
+      .replace(/(?:下下|下個|下|這個|這|本)?(?:週|周|星期|禮拜)[一二三四五六日天]?/g, " ")
+      .replace(/大後天|後天|明天|明早|明晚|今天|今日|今晚|週末|周末|本月|這個月|下個月|下月|今年|明年/g, " ")
+      .replace(/(?:幫我|幫忙|麻煩|請|我|想|要|查一下|查詢|看一下|看看|列出|顯示|有什麼|有沒有|哪些|哪幾個|什麼|要幹嘛|幹嘛|做什麼|有啥|到底|到|至|跟|和|與|的|行程表|行事曆|行程|安排|課表|嗎|呢|啊|吧|[？?。.!,，~～\-–—])/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
 
     const { result, record } = await options.mcpClient.callTool("list_events", {
       ...(resolved.dateKeys ? { dateKeys: resolved.dateKeys } : {}),
+      ...(keyword ? { keyword } : {}),
     });
     toolRecords.push(record);
     return {
