@@ -3295,7 +3295,22 @@ export default function Home() {
           </div>
           <form className="assistant-input-area" onSubmit={sendMessage}>
             <label className="sr-only" htmlFor="assistant-prompt">{t("ai.promptLabel")}</label>
-            <textarea id="assistant-prompt" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={t("ai.placeholder")} rows={2} />
+            <textarea
+              id="assistant-prompt"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  if (draft.trim()) {
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }
+              }}
+              placeholder={t("ai.placeholder")}
+              rows={2}
+            />
             <div className="input-bottom"><span>{t("x.enterNewline")}</span><button type="submit" disabled={!draft.trim()} aria-label={t("ai.send")}><Icon name="arrow" size={17} /></button></div>
           </form>
           <div className="assistant-disclaimer">{t("ai.disclaimer")}</div>
