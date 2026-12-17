@@ -620,6 +620,27 @@ export default function Home() {
   });
   const lastAvailabilityQuery = availabilityQueries[mode];
   const [toast, setToast] = useState("");
+  const [studyDeadlines, setStudyDeadlines] = useState<Record<string, string>>(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = window.localStorage.getItem("riri_study_deadlines");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  function saveStudyDeadline(subject: string, examDateKey: string) {
+    if (!subject.trim() || !examDateKey) return;
+    setStudyDeadlines((prev) => {
+      const next = { ...prev, [subject.trim()]: examDateKey };
+      try {
+        window.localStorage.setItem("riri_study_deadlines", JSON.stringify(next));
+      } catch {
+        // 忽略無法寫入瀏覽器儲存空間的情況
+      }
+      return next;
+    });
+  }
   const [fontScale, setFontScale] = useState(() => {
     if (typeof window === "undefined") return 1;
     try {
@@ -1323,6 +1344,52 @@ export default function Home() {
     showToast(t("toast.groupSaved"));
   }
 
+  function findDeadlineEventFor(source: ScheduleItem): { date: string; title: string } | null {
+    const subject = source.title
+      .replace(/[：:]\s*第.*$|第\s*[\d零一二兩三四五六七八九十]+\s*[章課單元節篇].*$/gu, "")
+      .replace(/(?:複習|預習|讀書計畫|讀書計劃)+$/gu, "")
+      .trim();
+    if (subject.length < 2) return null;
+
+    // 1. 優先查已記錄的讀書計畫考試日期
+    for (const [sub, examDate] of Object.entries(studyDeadlines)) {
+      if (examDate >= todayKey && (sub.includes(subject) || subject.includes(sub))) {
+        return { date: examDate, title: `${sub}考試` };
+      }
+    }
+
+    // 2. 查行事曆上的考試／截止事件
+    const matches = userItems
+      .filter((entry) => (
+        !entry.masked
+        && entry.id !== source.id
+        && !(entry.group && hiddenIds.includes(entry.id))
+        && entry.date >= todayKey
+        && /考試|期中|期末|段考|測驗|截止|deadline/i.test(entry.title)
+        && entry.title.includes(subject)
+      ))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
+    if (matches[0]) return { date: matches[0].date, title: matches[0].title };
+
+    // 3. 回溯對話紀錄中提過的「某日期要考某科」
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (!msg.includes(subject) || !/要考|考試|期中|期末|段考|測驗|截止/.test(msg)) continue;
+      const m = msg.match(/(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*[日號]?/);
+      if (m) {
+        const year = m[1] ? Number(m[1]) : parseDateKey(todayKey).getFullYear();
+        const month = Number(m[2]);
+        const day = Number(m[3]);
+        const d = new Date(year, month - 1, day, 12);
+        if (d.getMonth() === month - 1 && d.getDate() === day) {
+          const dateKey = getDateKey(d);
+          if (dateKey >= todayKey) return { date: dateKey, title: `${subject}考試` };
+        }
+      }
+    }
+    return null;
+  }
+
   function findMoveSourceItem(text: string): ScheduleItem | null {
     const moveHint = extractMoveSourceHint(text);
     if (!moveHint) return null;
@@ -1366,6 +1433,7 @@ export default function Home() {
       reply: string;
       toolRecords: McpExecutionRecord[];
       proposals?: { title: string; category: string; date: string; start: number; end: number; repeatSeriesId?: string; locked?: boolean }[];
+      studyPlanMeta?: { subject: string; examDateKey: string };
       deleteCandidates?: { id: string; title: string; date: string; start: number; end: number; category?: string }[];
       availabilityResult?: {
         dateKeys: string[];
@@ -1426,6 +1494,10 @@ export default function Home() {
       ? extractMoveSourceHint(userText)
       : null;
     const matchedSourcePreview = moveHintPreview ? findMoveSourceItem(userText) : null;
+
+    if (output.studyPlanMeta?.subject && output.studyPlanMeta?.examDateKey) {
+      saveStudyDeadline(output.studyPlanMeta.subject, output.studyPlanMeta.examDateKey);
+    }
 
     if (output.proposals && output.proposals.length > 0) {
       setPendingSlotConflict(null);
@@ -1535,37 +1607,48 @@ export default function Home() {
             ];
           }
 
-          const targetHasExplicitTime = /\d{1,2}\s*(?::|點)|凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/.test(targetText);
-          const preferredWindow = targetHasExplicitTime || moveHint?.periodWindow
-            ? { start: nextProposals[0].start, end: Math.max(nextProposals[0].end, nextProposals[0].start + duration) }
-            : null;
-          let foundPlacement: { date: string; start: number; end: number } | null = null;
-          for (const candidateDate of prioritizedDates) {
-            const busy = busyForDate(candidateDate);
-            const minStart = candidateDate === todayKey
-              ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
-              : DAY_START;
-            const slot = (preferredWindow && preferredWindow.end <= 24 && preferredWindow.start >= minStart
-              ? findAvailableRanges(busy, preferredWindow, duration)[0]
-              : undefined)
-              ?? findAvailableRanges(busy, { start: Math.max(8, minStart), end: 24 }, duration)[0]
-              ?? findAvailableRanges(busy, { start: minStart, end: 24 }, duration)[0];
-            if (slot) {
-              foundPlacement = { date: candidateDate, start: slot.start, end: slot.start + duration };
-              break;
-            }
-          }
-          if (foundPlacement) {
-            nextProposals = [{
-              ...nextProposals[0],
-              title: matchedSource.title,
-              category: matchedSource.category,
-              date: foundPlacement.date,
-              start: foundPlacement.start,
-              end: foundPlacement.end,
-            }];
+          const deadlineEvent = findDeadlineEventFor(matchedSource);
+          const beforeDeadlineDates = deadlineEvent
+            ? prioritizedDates.filter((d) => d < deadlineEvent.date)
+            : prioritizedDates;
+
+          if (deadlineEvent && beforeDeadlineDates.length === 0) {
+            noSlotReply = `原本「${deadlineEvent.title}」的期限是 ${dateWithYearLabel(parseDateKey(deadlineEvent.date))}（${weekdayLabel(parseDateKey(deadlineEvent.date))}），你想改的日期已超過原定期限，超過了會不達標，無其他時間可以換。`;
           } else {
-            noSlotReply = `「${matchedSource.title}」在指定期間沒有連續 ${Math.round(duration * 100) / 100} 小時的空檔。`;
+            const targetHasExplicitTime = /\d{1,2}\s*(?::|點)|凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/.test(targetText);
+            const preferredWindow = targetHasExplicitTime || moveHint?.periodWindow
+              ? { start: nextProposals[0].start, end: Math.max(nextProposals[0].end, nextProposals[0].start + duration) }
+              : null;
+            let foundPlacement: { date: string; start: number; end: number } | null = null;
+            for (const candidateDate of beforeDeadlineDates) {
+              const busy = busyForDate(candidateDate);
+              const minStart = candidateDate === todayKey
+                ? Math.max(DAY_START, new Date().getHours() + new Date().getMinutes() / 60)
+                : DAY_START;
+              const slot = (preferredWindow && preferredWindow.end <= 24 && preferredWindow.start >= minStart
+                ? findAvailableRanges(busy, preferredWindow, duration)[0]
+                : undefined)
+                ?? findAvailableRanges(busy, { start: Math.max(8, minStart), end: 24 }, duration)[0]
+                ?? findAvailableRanges(busy, { start: minStart, end: 24 }, duration)[0];
+              if (slot) {
+                foundPlacement = { date: candidateDate, start: slot.start, end: slot.start + duration };
+                break;
+              }
+            }
+            if (foundPlacement) {
+              nextProposals = [{
+                ...nextProposals[0],
+                title: matchedSource.title,
+                category: matchedSource.category,
+                date: foundPlacement.date,
+                start: foundPlacement.start,
+                end: foundPlacement.end,
+              }];
+            } else if (deadlineEvent) {
+              noSlotReply = `原本「${deadlineEvent.title}」的期限是 ${dateWithYearLabel(parseDateKey(deadlineEvent.date))}（${weekdayLabel(parseDateKey(deadlineEvent.date))}），期限前已經沒有其他空檔，超過期限會不達標，無其他時間可以換。`;
+            } else {
+              noSlotReply = `「${matchedSource.title}」在指定期間沒有連續 ${Math.round(duration * 100) / 100} 小時的空檔。`;
+            }
           }
         }
       }
@@ -1695,6 +1778,9 @@ export default function Home() {
       return;
     }
 
+    if (studySubject.trim() && studyExamDate) {
+      saveStudyDeadline(studySubject.trim(), studyExamDate);
+    }
     const sessions = (result.structuredContent?.sessions as StudySession[] | undefined) ?? [];
     setQuickForm(null);
     setPendingSlotConflict(null);
@@ -2259,12 +2345,14 @@ export default function Home() {
     const duration = target.end - target.start;
     const slots: { date: string; start: number; end: number }[] = [];
     const baseDate = parseDateKey(target.date >= todayKey ? target.date : todayKey);
+    const deadlineEvent = findDeadlineEventFor(target);
     const now = new Date();
     const nowHour = now.getHours() + now.getMinutes() / 60;
     for (let offset = 0; offset < 5 && slots.length < 6; offset += 1) {
       const date = new Date(baseDate);
       date.setDate(baseDate.getDate() + offset);
       const dateKey = getDateKey(date);
+      if (deadlineEvent && dateKey >= deadlineEvent.date) break;
       const busy = calendarItems
         .filter((entry) => entry.date === dateKey && !entry.masked && entry.id !== target.id && !(entry.group && hiddenIds.includes(entry.id)))
         .map(({ start, end }) => ({ start, end }));

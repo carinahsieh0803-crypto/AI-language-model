@@ -206,9 +206,19 @@ export function createStudyPlan(
     result = placeParent(1);
     if (result.unplaced > 0) result = placeParent(0);
   } else {
-    // 平均分散：先盡量平均分散；排不下時，再允許同一天排多次。
+    // 平均分散：先盡量依間隔平均分散；若排不滿，先改用每天最多一次從隔天起插空分散，最後才允許同一天排多次。
     const spreadStep = Math.max(1, Math.floor(dayCount / titles.length));
     result = placeSessions(titles.length, context, { step: spreadStep, direction: "backward" });
+    if (result.unplaced > 0 && dateKeys.length > 1) {
+      const forwardContext: PlacementContext = { ...context, dateKeys: dateKeys.slice(1) };
+      const forwardSpread = placeSessions(titles.length, forwardContext, { step: 1, direction: "forward" });
+      if (forwardSpread.unplaced === 0 || forwardSpread.placed.length > result.placed.length) {
+        result = forwardSpread;
+      }
+    }
+    if (result.unplaced > 0) {
+      result = placeSessions(titles.length, context, { step: 1, direction: "backward" });
+    }
     if (result.unplaced > 0) {
       result = placeSessions(titles.length, context, { step: 0, direction: "backward" });
     }
