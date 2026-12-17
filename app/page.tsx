@@ -85,7 +85,7 @@ type GroupInfo = {
 };
 
 type AssistantScope = "personal" | "group";
-type Proposal = Omit<ScheduleItem, "id"> & { repeatSeriesId?: string; locked?: boolean };
+type Proposal = Omit<ScheduleItem, "id"> & { repeatSeriesId?: string; locked?: boolean; sourceEventId?: string };
 type RescheduleMove = { item: ScheduleItem; date: string; start: number; end: number };
 type PendingReschedule = { movements: RescheduleMove[]; signature: string };
 type LongRepeatSeries = { id: string; indices: number[]; items: Proposal[]; start: number; end: number };
@@ -613,12 +613,6 @@ export default function Home() {
   const [pendingSlotConflict, setPendingSlotConflict] = useState<PendingSlotConflict | null>(null);
   const [replacementTarget, setReplacementTarget] = useState<ScheduleItem | null>(null);
   const [showOldEventRescheduleTable, setShowOldEventRescheduleTable] = useState(false);
-  const [rescheduleOldEventTo, setRescheduleOldEventTo] = useState<{
-    target: ScheduleItem;
-    date: string;
-    start: number;
-    end: number;
-  } | null>(null);
   const [moveSourceTarget, setMoveSourceTarget] = useState<ScheduleItem | null>(null);
   const [availabilityQueries, setAvailabilityQueries] = useState<Record<AssistantScope, AvailabilityQuery | null>>({
     personal: null,
@@ -2186,7 +2180,6 @@ export default function Home() {
     setLastRequest({ text: pendingSlotConflict.requestText, rejected: [] });
     setReplacementTarget(pendingSlotConflict.conflicts[0]);
     setShowOldEventRescheduleTable(false);
-    setRescheduleOldEventTo(null);
     setPendingSlotConflict(null);
     setProposal(pendingSlotConflict.preferred);
   }
@@ -2352,57 +2345,81 @@ export default function Home() {
       await replaceConflictingEvent(moveSourceTarget, proposal[0], signature);
       return;
     }
-    if (rescheduleOldEventTo) {
-      const conflicts = getConflictingItems(proposal).filter((entry) => entry.id !== rescheduleOldEventTo.target.id);
-      if (conflicts.length > 0) {
+    const movedSourceIds = new Set(proposal.map((item) => item.sourceEventId).filter((id): id is string => Boolean(id)));
+    if (movedSourceIds.size > 0 && !proposal.some((item) => item.group)) {
+      const conflicts = getConflictingItems(proposal).filter((entry) => !movedSourceIds.has(entry.id));
+      const internalOverlap = proposal.some((item, index) => (
+        proposal.slice(index + 1).some((other) => other.date === item.date && hasTimeConflict(item, [other]))
+      ));
+      if (conflicts.length > 0 || internalOverlap) {
         showToast(t("toast.conflict"));
         return;
       }
       const { data: authData } = await supabase.auth.getUser();
       if (!authData.user) { showToast(t("toast.loginToSaveAi")); return; }
-      const { error: moveError } = await supabase
-        .from("events")
-        .update({
-          start_at: new Date(`${rescheduleOldEventTo.date}T${formatTime(rescheduleOldEventTo.start)}:00`).toISOString(),
-          end_at: new Date(`${rescheduleOldEventTo.date}T${formatTime(rescheduleOldEventTo.end)}:00`).toISOString(),
-        })
-        .eq("id", rescheduleOldEventTo.target.id)
-        .eq("owner_id", authData.user.id);
-      if (moveError) {
-        showToast(t("x.conflictReplacementFail", { msg: moveError.message }));
-        return;
-      }
-      const rows = proposal.map((item) => {
+      const toUpdate = proposal.filter((item) => item.sourceEventId);
+      const toInsert = proposal.filter((item) => !item.sourceEventId);
+      for (const item of toUpdate) {
         const category = categories.find((entry) => entry.name === item.category) ?? categories[0];
-        return {
-          owner_id: authData.user!.id,
-          category_id: category?.id ?? null,
-          title: item.title,
-          start_at: new Date(`${item.date}T${formatTime(item.start)}:00`).toISOString(),
-          end_at: new Date(`${item.date}T${formatTime(item.end)}:00`).toISOString(),
-          is_group_public: false,
-        };
-      });
-      const { data: savedRows, error: insertError } = await supabase.from("events").insert(rows).select("id");
-      if (insertError || !savedRows || savedRows.length !== proposal.length) {
-        showToast(t("toast.aiPlanFail", { msg: insertError?.message ?? t("common.countMismatch") }));
-        return;
+        const { error: moveError } = await supabase
+          .from("events")
+          .update({
+            title: item.title,
+            category_id: category?.id ?? null,
+            start_at: new Date(`${item.date}T${formatTime(item.start)}:00`).toISOString(),
+            end_at: new Date(`${item.date}T${formatTime(item.end)}:00`).toISOString(),
+          })
+          .eq("id", item.sourceEventId!)
+          .eq("owner_id", authData.user.id);
+        if (moveError) {
+          showToast(t("x.conflictReplacementFail", { msg: moveError.message }));
+          return;
+        }
       }
-      confirmedProposalSignatures.current.add(signature);
-      setUserItems((current) => [
-        ...current.map((entry) => entry.id === rescheduleOldEventTo.target.id
-          ? { ...entry, date: rescheduleOldEventTo.date, start: rescheduleOldEventTo.start, end: rescheduleOldEventTo.end }
-          : entry),
-        ...proposal.map((item, index) => ({
+      let insertedEvents: ScheduleItem[] = [];
+      if (toInsert.length > 0) {
+        const rows = toInsert.map((item) => {
+          const category = categories.find((entry) => entry.name === item.category) ?? categories[0];
+          return {
+            owner_id: authData.user!.id,
+            category_id: category?.id ?? null,
+            title: item.title,
+            start_at: new Date(`${item.date}T${formatTime(item.start)}:00`).toISOString(),
+            end_at: new Date(`${item.date}T${formatTime(item.end)}:00`).toISOString(),
+            is_group_public: false,
+          };
+        });
+        const { data: savedRows, error: insertError } = await supabase.from("events").insert(rows).select("id");
+        if (insertError || !savedRows || savedRows.length !== toInsert.length) {
+          showToast(t("toast.aiPlanFail", { msg: insertError?.message ?? t("common.countMismatch") }));
+          return;
+        }
+        insertedEvents = toInsert.map((item, index) => ({
           ...item,
           category: categories.some((entry) => entry.name === item.category) ? item.category : categories[0]?.name ?? item.category,
           id: savedRows[index].id,
-        })),
+        }));
+      }
+      confirmedProposalSignatures.current.add(signature);
+      const updatedMap = new Map(toUpdate.map((item) => [item.sourceEventId!, item]));
+      setUserItems((current) => [
+        ...current.map((entry) => {
+          const moved = updatedMap.get(entry.id);
+          if (!moved) return entry;
+          return {
+            ...entry,
+            title: moved.title,
+            category: categories.some((c) => c.name === moved.category) ? moved.category : entry.category,
+            date: moved.date,
+            start: moved.start,
+            end: moved.end,
+          };
+        }),
+        ...insertedEvents,
       ]);
       setCalendarAnchorKey(proposal[0].date);
       setProposal(null);
       setReplacementTarget(null);
-      setRescheduleOldEventTo(null);
       setShowOldEventRescheduleTable(false);
       showToast(t("x.rescheduleSaved"));
       return;
@@ -2890,7 +2907,6 @@ export default function Home() {
     setProposal(null);
     setReplacementTarget(null);
     setShowOldEventRescheduleTable(false);
-    setRescheduleOldEventTo(null);
     setMoveSourceTarget(null);
     setPendingSlotConflict(null);
   }
@@ -3413,10 +3429,7 @@ export default function Home() {
                       <button
                         type="button"
                         className="proposal-cancel"
-                        onClick={() => {
-                          setShowOldEventRescheduleTable(false);
-                          setRescheduleOldEventTo(null);
-                        }}
+                        onClick={() => setShowOldEventRescheduleTable(false)}
                       >
                         不要，直接刪除原行程
                       </button>
@@ -3445,7 +3458,18 @@ export default function Home() {
                                       type="button"
                                       className="proposal-cancel"
                                       onClick={() => {
-                                        setRescheduleOldEventTo({ target: replacementTarget, ...slot });
+                                        const oldTarget = replacementTarget;
+                                        setProposal((current) => current ? [
+                                          ...current,
+                                          {
+                                            title: oldTarget.title,
+                                            category: oldTarget.category,
+                                            date: slot.date,
+                                            start: slot.start,
+                                            end: slot.end,
+                                            sourceEventId: oldTarget.id,
+                                          },
+                                        ] : null);
                                         setReplacementTarget(null);
                                         setShowOldEventRescheduleTable(false);
                                       }}
@@ -3461,11 +3485,6 @@ export default function Home() {
                       );
                     })()}
                   </>
-                )}
-                {rescheduleOldEventTo && (
-                  <p className="proposal-note">
-                    {`原定行程「${titleOf(rescheduleOldEventTo.target)}」將改到 ${dateWithYearLabel(parseDateKey(rescheduleOldEventTo.date))}（${weekdayLabel(parseDateKey(rescheduleOldEventTo.date))}）${formatTime(rescheduleOldEventTo.start)}–${formatTime(rescheduleOldEventTo.end)}（兩筆行程都會保留）。`}
-                  </p>
                 )}
                 {moveSourceTarget && proposal.length === 1 && (
                   <p className="proposal-note">
