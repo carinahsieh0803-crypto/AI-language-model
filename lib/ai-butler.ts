@@ -35,7 +35,50 @@ function extractDate(input: string, now: Date): { rest: string; when: When; erro
   };
   let match: RegExpMatchArray | null;
 
-  if ((match = take(/(\d{4})\s*(?:[-/年])\s*(\d{1,2})\s*(?:[-/月])\s*(\d{1,2})\s*日?/))) {
+  const resolveMonthDay = (year: number | undefined, month: number, day: number) => {
+    const resolvedYear = year ?? today.getFullYear();
+    let date = new Date(resolvedYear, month - 1, day, 12);
+    if (year === undefined && today.getTime() - date.getTime() > 180 * 86_400_000) {
+      date = new Date(today.getFullYear() + 1, month - 1, day, 12);
+    }
+    if (date.getFullYear() !== (year ?? date.getFullYear()) || date.getMonth() !== month - 1 || date.getDate() !== day) {
+      return null;
+    }
+    return date;
+  };
+
+  if ((match = take(/(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?\s*(?:到|至|~|～|-|–|—)\s*(?:(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*)?(\d{1,2})\s*[日號]?/))) {
+    const year1 = match[1] ? Number(match[1]) : undefined;
+    const month1 = Number(match[2]);
+    const day1 = Number(match[3]);
+    const year2 = match[4] ? Number(match[4]) : year1;
+    const month2 = match[5] ? Number(match[5]) : month1;
+    const day2 = Number(match[6]);
+    const startDate = resolveMonthDay(year1, month1, day1);
+    const endDate = resolveMonthDay(year2, month2, day2);
+    if (!startDate) return { rest, when, error: `沒有 ${month1}/${day1} 這個日期。` };
+    if (!endDate) return { rest, when, error: `沒有 ${month2}/${day2} 這個日期。` };
+    if (endDate < startDate) return { rest, when, error: "結束日期不能早於開始日期。" };
+    const rangeDates: string[] = [];
+    for (let cursor = new Date(startDate); cursor <= endDate && rangeDates.length < 365; cursor = addDays(cursor, 1)) {
+      rangeDates.push(getDateKey(cursor));
+    }
+    when.dates = rangeDates;
+  } else if ((match = take(/(\d{1,2})\s*(?:到|至|~|～|-|–|—)\s*(\d{1,2})\s*[日號]/))) {
+    const month = today.getMonth() + 1;
+    const day1 = Number(match[1]);
+    const day2 = Number(match[2]);
+    const startDate = resolveMonthDay(today.getFullYear(), month, day1);
+    const endDate = resolveMonthDay(today.getFullYear(), month, day2);
+    if (!startDate) return { rest, when, error: `沒有 ${month}/${day1} 這個日期。` };
+    if (!endDate) return { rest, when, error: `沒有 ${month}/${day2} 這個日期。` };
+    if (endDate < startDate) return { rest, when, error: "結束日期不能早於開始日期。" };
+    const rangeDates: string[] = [];
+    for (let cursor = new Date(startDate); cursor <= endDate && rangeDates.length < 365; cursor = addDays(cursor, 1)) {
+      rangeDates.push(getDateKey(cursor));
+    }
+    when.dates = rangeDates;
+  } else if ((match = take(/(\d{4})\s*(?:[-/年])\s*(\d{1,2})\s*(?:[-/月])\s*(\d{1,2})\s*日?/))) {
     const year = Number(match[1]);
     const month = Number(match[2]);
     const day = Number(match[3]);
