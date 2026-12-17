@@ -500,3 +500,35 @@ test("AC-1.2-1 swipes the calendar to previous and next weeks", async ({ page })
   await swipeCalendar(page, "previous");
   await expect(weekRange).toHaveText(initialWeek);
 });
+
+test("AC-2.5-5 strict persona (5/5) blocks entertainment without showing slot conflict picker", async ({ page }) => {
+  await page.getByRole("button", { name: "新增行程" }).click();
+  await page.getByLabel("行程標題").fill("作業系統：第 2 章");
+  await page.getByRole("combobox").first().selectOption("學習");
+  await page.getByLabel("日期").fill(dateAfterDays(1));
+  await page.getByLabel("開始時間").fill("17:00");
+  await page.getByLabel("結束時間").fill("19:00");
+  await page.getByRole("button", { name: "儲存行程" }).click();
+
+  await page.getByRole("button", { name: "新增行程" }).click();
+  await page.getByLabel("行程標題").fill("作業系統：第 3 章");
+  await page.getByRole("combobox").first().selectOption("學習");
+  await page.getByLabel("日期").fill(dateAfterDays(2));
+  await page.getByLabel("開始時間").fill("10:00");
+  await page.getByLabel("結束時間").fill("12:00");
+  await page.getByRole("button", { name: "儲存行程" }).click();
+
+  await page.getByRole("button", { name: "人設", exact: true }).click();
+  await page.getByRole("button", { name: "新增人設" }).click();
+  await page.getByLabel("先幫他取名字").fill("嚴格教練");
+  await page.getByRole("button", { name: "嚴格督導" }).click();
+  await page.getByRole("button", { name: "確認新增" }).click();
+
+  await page.getByRole("textbox", { name: "輸入排程需求" }).fill("幫我明天晚上排 1 小時打電動");
+  await page.getByRole("button", { name: "送出訊息" }).click();
+
+  const reply = page.locator(".chat-assistant").last();
+  await expect(reply).toContainText("先把「作業系統：第 3 章」念完再玩！");
+  await expect(page.getByText("時段已有安排")).toHaveCount(0);
+  await expect(page.locator(".proposal-card")).toHaveCount(0);
+});

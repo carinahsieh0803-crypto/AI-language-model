@@ -302,22 +302,10 @@ export function createRiriMcpServer() {
           return getDateKey(d);
         });
 
-      const result = planFromMessage(text, {
-        viewDateKeys,
-        busyFor: defaultBusyFor(context),
-        fixedBusyFor: typeof context.fixedBusyFor === "function" ? context.fixedBusyFor : undefined,
-        categoryNames: context.categoryNames,
-        defaultTitle: context.defaultTitle,
-        now,
-      });
-
-      if (!result.success) {
-        return errorResult(result.reply);
-      }
-
       const mode: PlanMode = args.mode === "parent" ? "parent" : "chill";
-      if (mode === "parent" && (context.studySessions?.length ?? 0) > 0) {
-        const entertainmentItems = result.proposals.filter((item) => item.category === "娛樂");
+      const checkParentEntertainmentBlock = (proposals: Array<{ category: string; date: string; start: number; end: number }>) => {
+        if (mode !== "parent" || (context.studySessions?.length ?? 0) === 0) return null;
+        const entertainmentItems = proposals.filter((item) => item.category === "娛樂");
         for (const entertainment of entertainmentItems) {
           const check = canScheduleEntertainment(
             mode,
@@ -332,7 +320,37 @@ export function createRiriMcpServer() {
             });
           }
         }
+        return null;
+      };
+
+      const result = planFromMessage(text, {
+        viewDateKeys,
+        busyFor: defaultBusyFor(context),
+        fixedBusyFor: typeof context.fixedBusyFor === "function" ? context.fixedBusyFor : undefined,
+        categoryNames: context.categoryNames,
+        defaultTitle: context.defaultTitle,
+        now,
+      });
+
+      if (!result.success) {
+        if (mode === "parent" && (context.studySessions?.length ?? 0) > 0) {
+          const unblockedPlan = planFromMessage(text, {
+            viewDateKeys,
+            busyFor: () => [[]],
+            categoryNames: context.categoryNames,
+            defaultTitle: context.defaultTitle,
+            now,
+          });
+          if (unblockedPlan.success) {
+            const blockedError = checkParentEntertainmentBlock(unblockedPlan.proposals);
+            if (blockedError) return blockedError;
+          }
+        }
+        return errorResult(result.reply);
       }
+
+      const blockedError = checkParentEntertainmentBlock(result.proposals);
+      if (blockedError) return blockedError;
 
       return okResult(
         `已產生 ${result.proposals.length} 筆排程提案。`,

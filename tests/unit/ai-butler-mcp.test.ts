@@ -244,8 +244,48 @@ describe("AI Butler + MCP + Exam Countdown + Persona", () => {
 
     expect(res.toolRecords[0].toolName).toBe("schedule_tasks");
     expect(res.toolRecords[0].isError).toBe(true);
+    expect(res.toolRecords[0].result.structuredContent).toMatchObject({
+      blockedByParentMode: true,
+      blockingTitles: ["作業系統：第 1 章"],
+    });
     expect(res.proposals).toBeUndefined();
     expect(res.reply).toContain("作業系統：第 1 章");
+  });
+
+  it("AC-2.5-5 returns blockedByParentMode even when requested entertainment slot overlaps a busy study block", async () => {
+    const studyOnTomorrowEvening: StudySession = {
+      id: "study-2",
+      title: "作業系統：第 2 章",
+      category: "學習",
+      dateKey: "2026-12-10",
+      start: 17,
+      end: 19,
+      locked: true,
+    };
+    const server = createRiriMcpServer();
+    const client = new McpClient(
+      new InProcessMcpTransport(server, () => ({
+        now,
+        busyByDate: { "2026-12-10": [{ start: 17, end: 19 }] },
+        studySessions: [studyOnTomorrowEvening],
+        completedStudyIds: [],
+      })),
+    );
+
+    const res = await runButlerWithMcp({
+      text: "明天下午 5 點排 1 小時打電動",
+      mcpClient: client,
+      planMode: "parent",
+      now,
+    });
+
+    expect(res.toolRecords[0].toolName).toBe("schedule_tasks");
+    expect(res.toolRecords[0].isError).toBe(true);
+    expect(res.toolRecords[0].result.structuredContent).toMatchObject({
+      blockedByParentMode: true,
+      blockingTitles: ["作業系統：第 2 章"],
+    });
+    expect(res.reply).toContain("先把「作業系統：第 2 章」念完再玩！");
   });
 
   it("parses '18:00之後' as a 18:00-24:00 window and cleans filler words from title", async () => {

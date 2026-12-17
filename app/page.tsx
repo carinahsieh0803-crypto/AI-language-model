@@ -1906,7 +1906,11 @@ export default function Home() {
 
     try {
       const studySessions: StudySession[] = userItems
-        .filter((item) => lockedIds.includes(item.id) && !fixedIds.includes(item.id) && !item.group && !item.masked)
+        .filter((item) => (
+          lockedIds.includes(item.id)
+          || (isStrictPersona && (item.category === "學習" || resolveSchedulingCategory(item.title) === "學習"))
+        ) && !fixedIds.includes(item.id) && !item.group && !item.masked)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start)
         .map((item) => ({
           id: item.id,
           title: item.title,
@@ -1956,7 +1960,10 @@ export default function Home() {
         lastAvailabilityQuery,
       });
 
-      const schedulingFailed = response.toolRecords.some(
+      const blockedByParentMode = response.toolRecords.some(
+        (record) => record.toolName === "schedule_tasks" && Boolean(record.result.structuredContent?.blockedByParentMode),
+      );
+      const schedulingFailed = !blockedByParentMode && response.toolRecords.some(
         (record) => record.toolName === "schedule_tasks" && record.isError,
       );
       if (schedulingFailed) {
