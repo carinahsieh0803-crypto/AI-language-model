@@ -106,6 +106,50 @@ export function resolveTargetDateKeys(
   const todayKey = getDateKey(now);
   const today = parseDateKey(todayKey);
 
+  const rangeMatch = text.match(/(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?\s*(?:到|至|~|～|-|–|—)\s*(?:(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*)?(\d{1,2})\s*[日號]?/);
+  if (rangeMatch) {
+    const y1 = rangeMatch[1] ? Number(rangeMatch[1]) : undefined;
+    const m1 = Number(rangeMatch[2]);
+    const d1 = Number(rangeMatch[3]);
+    const y2 = rangeMatch[4] ? Number(rangeMatch[4]) : y1;
+    const m2 = rangeMatch[5] ? Number(rangeMatch[5]) : m1;
+    const d2 = Number(rangeMatch[6]);
+    const start = resolveExamDateKey(m1, d1, now, y1);
+    const end = resolveExamDateKey(m2, d2, now, y2);
+    if (start && end && start <= end) {
+      const keys: string[] = [];
+      for (let cursor = parseDateKey(start); getDateKey(cursor) <= end && keys.length < 365; cursor.setDate(cursor.getDate() + 1)) {
+        keys.push(getDateKey(cursor));
+      }
+      return { dateKeys: keys, label: `${m1}/${d1}–${m2}/${d2}` };
+    }
+  }
+
+  const explicitDates = [...text.matchAll(/(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?/g)]
+    .map((m) => resolveExamDateKey(Number(m[2]), Number(m[3]), now, m[1] ? Number(m[1]) : undefined))
+    .filter((key): key is string => Boolean(key));
+  if (explicitDates.length > 0) {
+    const unique = [...new Set(explicitDates)].sort();
+    const label = unique.map((key) => {
+      const [, month, day] = key.split("-");
+      return `${Number(month)}/${Number(day)}`;
+    }).join("、");
+    return { dateKeys: unique, label };
+  }
+
+  const dayCountMatch = text.match(/(?:這|未來)\s*(幾|\d+|[一二兩三四五六七])\s*天/);
+  if (dayCountMatch) {
+    const count = dayCountMatch[1] === "幾" ? 3 : parseSimpleCount(dayCountMatch[1]);
+    if (count > 0) {
+      const keys = Array.from({ length: count }, (_, i) => {
+        const d = new Date(today);
+        d.setDate(today.getDate() + i);
+        return getDateKey(d);
+      });
+      return { dateKeys: keys, label: dayCountMatch[0] };
+    }
+  }
+
   if (/大後天/.test(text)) {
     const d = new Date(today);
     d.setDate(d.getDate() + 3);

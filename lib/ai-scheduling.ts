@@ -146,10 +146,10 @@ export function parseAvailabilityDuration(input: string) {
 }
 
 export function isAvailabilityQuestion(input: string) {
-  const genericAsk = /還有|有哪些|哪些|哪一些|什麼時候|何時/.test(input)
+  const genericAsk = /還有|有哪些|哪些|哪一些|哪裡有?|哪邊有?|哪幾天|哪天|什麼時候|何時/.test(input)
     && /時間|時段|空檔/.test(input)
     && /安排|小組|大家|成員|空閒|有空|空檔|開會|時間/.test(input);
-  const specificDayAsk = /(?:今天|明天|後天|大後天|本月|這個月|下個月|下月|今年|明年|(?:這|本|下|下下)?(?:週|周|星期|禮拜)[一二三四五六日天]?|週末|周末).*(?:有空嗎|有沒有空|有空|空檔)/.test(input);
+  const specificDayAsk = /(?:今天|明天|後天|大後天|本月|這個月|下個月|下月|今年|明年|這(?:兩|三|四|五|六|七|幾|\d+)天|未來(?:兩|三|四|五|六|七|幾|\d+)天|\d{1,2}\s*(?:月|\/)\s*\d{1,2}|(?:這|本|下|下下)?(?:週|周|星期|禮拜)[一二三四五六日天]?|週末|周末).*(?:有空嗎|有沒有空|有空|空檔)/.test(input);
   return genericAsk || specificDayAsk;
 }
 
