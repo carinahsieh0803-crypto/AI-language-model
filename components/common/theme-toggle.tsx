@@ -24,26 +24,35 @@ export function ThemeToggle() {
   const [theme, setTheme] = useState<ThemeMode>("light-pink");
 
   useEffect(() => {
+    let active = true;
     try {
       const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      const preferred: ThemeMode = isThemeMode(saved)
-        ? saved
-        : saved === "dark"
-          ? "dark-blue"
-          : saved === "light"
-            ? "light-pink"
-            : prefersDark
-              ? "dark-blue"
-              : "light-pink";
+      let preferred: ThemeMode;
+      if (isThemeMode(saved)) {
+        preferred = saved;
+      } else if (saved === "dark") {
+        preferred = "dark-blue";
+      } else if (saved === "light") {
+        preferred = "light-pink";
+      } else {
+        const prefersDark = typeof window.matchMedia === "function"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+          : false;
+        preferred = prefersDark ? "dark-blue" : "light-pink";
+      }
       applyTheme(preferred);
-      queueMicrotask(() => setTheme(preferred));
+      queueMicrotask(() => {
+        if (active) setTheme(preferred);
+      });
       if (saved === "dark" || saved === "light") {
         window.localStorage.setItem(THEME_STORAGE_KEY, preferred);
       }
     } catch {
       // Ignore storage access issues
     }
+    return () => {
+      active = false;
+    };
   }, []);
 
   function selectTheme(value: ThemeMode) {

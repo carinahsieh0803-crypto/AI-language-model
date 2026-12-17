@@ -18,14 +18,16 @@ function createDemoMcpServer() {
       },
     },
     (args) => {
-      const city = String(args.city ?? "台北").trim() || "台北";
+      const city = String(args.city ?? "台北").trim().slice(0, 60) || "台北";
       const presets: Record<string, string> = {
         台北: "多雲時晴，22°C～26°C，降雨機率 20%，適合安排戶外散步或咖啡廳閱讀。",
         新北: "多雲，21°C～25°C，微風舒適，適合下午外出活動。",
         台中: "晴朗穩定，23°C～28°C，紫外線中等，適合戶外運動與通勤。",
         高雄: "晴時多雲，25°C～30°C，午後較暖，建議戶外行程排在傍晚。",
       };
-      const summary = presets[city] ?? `${city}目前晴時多雲，氣溫 22°C～27°C，適合一般室內外行程安排。`;
+      const summary = Object.hasOwn(presets, city)
+        ? presets[city]
+        : `${city}目前晴時多雲，氣溫 22°C～27°C，適合一般室內外行程安排。`;
       return {
         content: [{ type: "text", text: `${city}天氣簡報：${summary}` }],
         structuredContent: { city, summary },
@@ -46,8 +48,11 @@ function createDemoMcpServer() {
       },
     },
     (args) => {
-      const minutes = Math.max(25, Number(args.minutes ?? 90) || 90);
-      const topic = String(args.topic ?? "專注任務").trim() || "專注任務";
+      const rawMinutes = Number(args.minutes ?? 90);
+      const minutes = Number.isFinite(rawMinutes)
+        ? Math.min(1440, Math.max(25, Math.round(rawMinutes)))
+        : 90;
+      const topic = String(args.topic ?? "專注任務").trim().slice(0, 120) || "專注任務";
       const rounds = Math.max(1, Math.round(minutes / 30));
       const text = `「${topic}」建議分為 ${rounds} 個番茄鐘循環（每輪 25 分鐘專注 + 5 分鐘伸展休息），第 4 輪後安排 15 分鐘長休息。`;
       return {
@@ -70,7 +75,7 @@ function createDemoMcpServer() {
       },
     },
     (args) => {
-      const goal = String(args.goal ?? "期末專題").trim() || "期末專題";
+      const goal = String(args.goal ?? "期末專題").trim().slice(0, 120) || "期末專題";
       const steps = [
         `1. 盤點「${goal}」的核心需求與繳交期限（30 分鐘）`,
         `2. 完成初版架構或資料整理（60 分鐘）`,
@@ -88,22 +93,30 @@ function createDemoMcpServer() {
 }
 
 export async function POST(request: Request) {
+  let rawBody: unknown;
   try {
-    const rpc = (await request.json()) as JsonRpcRequest;
-    const server = createDemoMcpServer();
-    const response = await server.handleJsonRpc(rpc, {});
-    return NextResponse.json(response);
-  } catch (error) {
+    rawBody = await request.json();
+  } catch {
     return NextResponse.json(
       {
         jsonrpc: "2.0",
         id: null,
-        error: {
-          code: -32700,
-          message: error instanceof Error ? error.message : "Parse error",
-        },
+        error: { code: -32700, message: "Parse error" },
       },
       { status: 400 },
     );
   }
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid Request" },
+      },
+      { status: 400 },
+    );
+  }
+  const server = createDemoMcpServer();
+  const response = await server.handleJsonRpc(rawBody as JsonRpcRequest, {});
+  return NextResponse.json(response);
 }

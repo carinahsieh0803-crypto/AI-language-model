@@ -49,7 +49,7 @@ describe("AI scheduling proposals", () => {
           durationHours: 1,
           dateKey: "2026-11-18",
           deadlineKey: undefined,
-          window: { start: 18, end: 21 },
+          window: { start: 18, end: 24 },
         },
       ],
     });
@@ -108,9 +108,10 @@ describe("AI scheduling proposals", () => {
       2,
       new Date(2026, 10, 29, 11),
     )).toEqual([
-      { date: "2026-11-29", start: 14, end: 21 },
+      { date: "2026-11-29", start: 14, end: 24 },
+      { date: "2026-11-30", start: 6, end: 9 },
       { date: "2026-11-30", start: 11, end: 13 },
-      { date: "2026-11-30", start: 15, end: 21 },
+      { date: "2026-11-30", start: 15, end: 24 },
     ]);
   });
 
@@ -140,9 +141,9 @@ describe("AI scheduling proposals", () => {
 
     const busyRangesByDate = Object.fromEntries(weekKeys.map((date) => [
       date,
-      [[{ start: 8, end: 21 }]],
+      [[{ start: 6, end: 24 }]],
     ]));
-    busyRangesByDate[weekKeys[3]] = [[{ start: 8, end: 10 }, { start: 13, end: 21 }]];
+    busyRangesByDate[weekKeys[3]] = [[{ start: 6, end: 10 }, { start: 13, end: 24 }]];
     expect(createScheduleProposals(parsed.tasks, weekKeys, busyRangesByDate, testNow)).toEqual([
       {
         title: "寫專案報告",
@@ -154,7 +155,7 @@ describe("AI scheduling proposals", () => {
     ]);
     expect(createScheduleProposals(parsed.tasks, weekKeys, {
       ...busyRangesByDate,
-      [weekKeys[3]]: [[{ start: 8, end: 21 }]],
+      [weekKeys[3]]: [[{ start: 6, end: 24 }]],
       [weekKeys[4]]: [[]],
     }, testNow)).toBeNull();
   });
@@ -168,7 +169,7 @@ describe("AI scheduling proposals", () => {
 
     const busyRangesByDate = Object.fromEntries(weekKeys.map((date) => [
       date,
-      [[{ start: 8, end: 21 }]],
+      [[{ start: 6, end: 24 }]],
     ]));
     expect(createScheduleProposals(parsed.tasks, weekKeys, busyRangesByDate, testNow)).toBeNull();
   });
@@ -219,8 +220,8 @@ describe("AI scheduling proposals", () => {
     const busyRangesByDate = Object.fromEntries(weekKeys.map((date) => [
       date,
       [
-        [{ start: 8, end: 12 }, { start: 13, end: 21 }],
-        [{ start: 8, end: 11 }, { start: 12, end: 21 }],
+        [{ start: 6, end: 12 }, { start: 13, end: 24 }],
+        [{ start: 6, end: 11 }, { start: 12, end: 24 }],
       ],
     ]));
     expect(createScheduleProposals(parsed.tasks, weekKeys, busyRangesByDate, testNow)).toBeNull();

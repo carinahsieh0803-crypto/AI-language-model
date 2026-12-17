@@ -51,6 +51,9 @@ export type StudyPlanResult =
 const DEFAULT_SESSION_HOURS = 1;
 const DEFAULT_MAX_HOURS_PER_DAY = 4;
 const DEFAULT_WINDOW: TimeRange = { start: 8, end: 22 };
+const MAX_STUDY_PLAN_DAYS = 365;
+const MAX_STUDY_TOPICS = 100;
+const FLOAT_EPS = 1e-6;
 
 function isValidDateKey(dateKey: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(dateKey)
@@ -73,7 +76,7 @@ function currentHour(now: Date) {
   return now.getHours() + now.getMinutes() / 60 + now.getSeconds() / 3600;
 }
 
-type Slot = TimeRange & { dateKey: string };
+type Slot = TimeRange & { dateKey: string; title?: string };
 
 type PlacementContext = {
   dateKeys: string[];
@@ -88,7 +91,7 @@ type PlacementContext = {
 function findSlotOnDay(dateKey: string, placed: Slot[], context: PlacementContext) {
   const placedToday = placed.filter((slot) => slot.dateKey === dateKey);
   const usedHours = placedToday.reduce((sum, slot) => sum + (slot.end - slot.start), 0);
-  if (usedHours + context.sessionHours > context.maxHoursPerDay) return undefined;
+  if (usedHours + context.sessionHours - FLOAT_EPS > context.maxHoursPerDay) return undefined;
 
   const busy: TimeRange[] = [
     ...(context.busyByDate[dateKey] ?? []),
@@ -143,8 +146,14 @@ export function createStudyPlan(
   busyByDate: BusyByDate = {},
   now = new Date(),
 ): StudyPlanResult {
-  const subject = goal.subject.trim();
-  const topics = goal.topics.map((topic) => topic.trim()).filter(Boolean);
+  const subject = typeof goal.subject === "string" ? goal.subject.trim() : "";
+  const topics = Array.isArray(goal.topics)
+    ? goal.topics
+        .filter((topic): topic is string => typeof topic === "string")
+        .map((topic) => topic.trim())
+        .filter(Boolean)
+        .slice(0, MAX_STUDY_TOPICS)
+    : [];
   if (!subject) return { success: false, reason: "invalid-subject" };
   if (topics.length === 0) return { success: false, reason: "no-topics" };
 
@@ -168,13 +177,16 @@ export function createStudyPlan(
     return { success: false, reason: "exam-not-in-future" };
   }
 
-  // 可複習的日子：今天到考試前一天（考試當天不排）。
-  const dayCount = daysBetween(todayKey, goal.examDateKey);
+  // 可複習的日子：今天到考試前一天（考試當天不排），並上限為 365 天避免記憶體耗盡。
+  const rawDayCount = daysBetween(todayKey, goal.examDateKey);
+  if (!Number.isFinite(rawDayCount) || rawDayCount <= 0) {
+    return { success: false, reason: "exam-not-in-future" };
+  }
+  const dayCount = Math.min(rawDayCount, MAX_STUDY_PLAN_DAYS);
   const dateKeys = Array.from({ length: dayCount }, (_, index) => addDays(todayKey, index));
-  const titles = [
-    ...topics.map((topic) => `${subject}：${topic}`),
-    `${subject}：總複習`,
-  ];
+  const chapterTitles = topics.map((topic) => `${subject}：${topic}`);
+  const reviewTitle = `${subject}：總複習`;
+  const titles = [...chapterTitles, reviewTitle];
   const context: PlacementContext = {
     dateKeys,
     busyByDate,
@@ -193,13 +205,18 @@ export function createStudyPlan(
     const placeParent = (step: number) => {
       const review = placeSessions(1, context, { step: 0, direction: "backward" });
       if (review.unplaced > 0) return { placed: [], unplaced: titles.length };
+      const taggedReview = review.placed.map((slot) => ({ ...slot, title: reviewTitle }));
       const chapters = placeSessions(topics.length, context, {
         step,
         direction: "forward",
         seed: review.placed,
       });
+      const taggedChapters = chapters.placed.map((slot, idx) => ({
+        ...slot,
+        title: chapterTitles[idx],
+      }));
       return {
-        placed: [...review.placed, ...chapters.placed],
+        placed: [...taggedReview, ...taggedChapters],
         unplaced: chapters.unplaced,
       };
     };
@@ -236,7 +253,7 @@ export function createStudyPlan(
   );
   const sessions: StudySession[] = slots.map((slot, index) => ({
     id: `${goal.examDateKey}-${index + 1}`, // 示範用；寫入資料庫時改用資料庫產生的 id
-    title: titles[index],
+    title: slot.title ?? titles[index] ?? reviewTitle,
     category: "學習",
     dateKey: slot.dateKey,
     start: slot.start,
@@ -288,7 +305,15 @@ export function applyStudySessionChange(
 ) {
   const target = sessions.find((session) => session.id === sessionId);
   if (!target) throw new Error("NOT_FOUND");
-  if (!isValidTimeRange(change)) throw new Error("VALIDATION_ERROR");
+  if (
+    !isValidDateKey(change.dateKey)
+    || !isValidDateKey(options.examDateKey)
+    || !isValidTimeRange(change)
+    || change.start < 0
+    || change.end > 24
+  ) {
+    throw new Error("VALIDATION_ERROR");
+  }
   if (change.dateKey >= options.examDateKey) throw new Error("EXAM_DATE_FIXED");
   if (target.locked && !options.userConfirmed) throw new Error("NEEDS_CONFIRMATION");
 
@@ -359,5 +384,7 @@ export function canScheduleEntertainment(
 }
 
 export function getEntertainmentBlockedMessage(blockingTitles: string[]) {
-  return `先把「${blockingTitles[0]}」念完再玩！`;
+  return blockingTitles[0]
+    ? `先把「${blockingTitles[0]}」念完再玩！`
+    : "先把目前的讀書計畫念完再玩！";
 }

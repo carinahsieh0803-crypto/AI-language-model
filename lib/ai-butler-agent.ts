@@ -65,7 +65,10 @@ const ZH_DIGITS: Record<string, number> = {
 
 function parseSimpleCount(raw: string): number {
   if (/^\d+$/.test(raw)) return Number(raw);
-  if (raw in ZH_DIGITS) return ZH_DIGITS[raw];
+  if (!/^(?:[一二兩三四五六七八九]?十[一二三四五六七八九]?|[一二兩三四五六七八九])$/.test(raw)) {
+    return 0;
+  }
+  if (Object.hasOwn(ZH_DIGITS, raw)) return ZH_DIGITS[raw];
   if (raw.includes("十")) {
     const [tens, ones] = raw.split("十");
     return (tens ? (ZH_DIGITS[tens] ?? 1) : 1) * 10 + (ones ? (ZH_DIGITS[ones] ?? 0) : 0);
@@ -76,14 +79,18 @@ function parseSimpleCount(raw: string): number {
 function resolveExamDateKey(month: number, day: number, now: Date, year?: number): string | null {
   const today = parseDateKey(getDateKey(now));
   const resolvedYear = year ?? today.getFullYear();
-  let candidate = new Date(resolvedYear, month - 1, day, 12);
-  if (candidate.getFullYear() !== resolvedYear
+  let targetYear = resolvedYear;
+  if (year === undefined) {
+    const tentative = new Date(resolvedYear, month - 1, day, 12);
+    if (today.getTime() - tentative.getTime() > 180 * 86_400_000) {
+      targetYear = resolvedYear + 1;
+    }
+  }
+  const candidate = new Date(targetYear, month - 1, day, 12);
+  if (candidate.getFullYear() !== targetYear
     || candidate.getMonth() !== month - 1
     || candidate.getDate() !== day) {
     return null;
-  }
-  if (year === undefined && today.getTime() - candidate.getTime() > 180 * 86_400_000) {
-    candidate = new Date(today.getFullYear() + 1, month - 1, day, 12);
   }
   return getDateKey(candidate);
 }
@@ -115,7 +122,11 @@ export function resolveTargetDateKeys(
     const m2 = Number(rangeMatch[7] ?? rangeMatch[9] ?? m1);
     const d2 = Number(rangeMatch[8] ?? rangeMatch[10]);
     const start = resolveExamDateKey(m1, d1, now, y1);
-    const end = resolveExamDateKey(m2, d2, now, y2);
+    let end = resolveExamDateKey(m2, d2, now, y2);
+    if (start && end && end < start && y2 === undefined) {
+      const startYear = Number(start.slice(0, 4));
+      end = resolveExamDateKey(m2, d2, now, startYear + 1);
+    }
     if (start && end && start <= end) {
       const keys: string[] = [];
       for (let cursor = parseDateKey(start); getDateKey(cursor) <= end && keys.length < 365; cursor.setDate(cursor.getDate() + 1)) {
@@ -123,6 +134,7 @@ export function resolveTargetDateKeys(
       }
       return { dateKeys: keys, label: `${m1}/${d1}–${m2}/${d2}` };
     }
+    return { dateKeys: [], label: `${m1}/${d1}–${m2}/${d2}` };
   }
 
   const explicitDates = [...text.matchAll(/(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})|(\d{1,2})\s*(?:月|\/)\s*(\d{1,2}))\s*[日號]?/g)]
@@ -139,7 +151,8 @@ export function resolveTargetDateKeys(
 
   const dayCountMatch = text.match(/(?:這|未來)\s*(幾|\d+|[一二兩三四五六七])\s*天/);
   if (dayCountMatch) {
-    const count = dayCountMatch[1] === "幾" ? 3 : parseSimpleCount(dayCountMatch[1]);
+    const rawCount = dayCountMatch[1] === "幾" ? 3 : parseSimpleCount(dayCountMatch[1]);
+    const count = Math.min(Math.max(0, rawCount), 365);
     if (count > 0) {
       const keys = Array.from({ length: count }, (_, i) => {
         const d = new Date(today);
@@ -399,7 +412,7 @@ export async function runButlerWithMcp(options: {
   const hasTool = (name: string) => discoveredTools.some((tool) => tool.name === name);
 
   // 2. 判斷意圖並選擇對應的 MCP 工具
-  if (isDeleteRequest(text) && hasTool("find_events_to_delete")) {
+  if (isDeleteRequest(text) && !isRescheduleRequest(text) && !/改排|改到|改成/.test(text) && hasTool("find_events_to_delete")) {
     const { result, record } = await options.mcpClient.callTool("find_events_to_delete", {
       query: text,
     });
@@ -534,11 +547,15 @@ export async function runButlerWithMcp(options: {
           start: Math.max(s.start, periodBounds.start),
           end: Math.min(s.end, periodBounds.end),
         }))
-        .filter((s) => s.end - s.start >= durationHours)
+        .filter((s) => s.end - s.start + 1e-6 >= durationHours)
       : rawSlots;
 
+    const availabilityReply = slots.length > 0
+      ? `找到 ${slots.length} 個可用時段。`
+      : "找不到符合條件的空檔。";
+
     return {
-      reply: formatReplyWithPersona(result.content[0]?.text ?? "", persona, { isError: slots.length === 0 }),
+      reply: formatReplyWithPersona(availabilityReply, persona, { isError: slots.length === 0 }),
       discoveredTools,
       toolRecords,
       availabilityResult: {

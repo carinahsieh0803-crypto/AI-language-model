@@ -2109,3 +2109,164 @@ html[lang="en"] :is(.workspace-label, .section-heading, .month-weekday, .day-hea
 .auth-page > .auth-lang-switch { position: absolute; top: 20px; left: 20px; z-index: 5; }
 .auth-brand .brand-text { text-align: left; }
 .auth-notice:empty { display: none; }
+
+/* =====================================================================
+   穩定性、跨裝置捲動、安全區域、對比度與缺漏樣式補強
+   ===================================================================== */
+.modal-backdrop {
+  overflow-y: auto;
+  padding: max(18px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom));
+}
+
+.modal {
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.assistant-head {
+  height: auto;
+  min-height: 64px;
+}
+
+.assistant-fab {
+  z-index: 12;
+  bottom: max(20px, env(safe-area-inset-bottom));
+}
+
+.toast {
+  bottom: calc(max(22px, env(safe-area-inset-bottom)) + 56px);
+  z-index: 30;
+}
+
+/* 補齊原本遺漏的人設選擇器、提案移除按鈕與重排表格樣式 */
+.assistant-persona-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 14px 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--foreground);
+  font-size: 11px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.proposal-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.proposal-remove:hover {
+  color: var(--foreground);
+  border-color: var(--accent);
+}
+
+.persona-picker {
+  display: grid;
+  gap: 12px;
+}
+.persona-picker-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.persona-picker-list {
+  display: grid;
+  gap: 8px;
+  max-height: 46dvh;
+  overflow-y: auto;
+}
+.persona-picker-select {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 0;
+}
+.persona-picker-name {
+  display: block;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.persona-picker-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.persona-picker-note {
+  margin: 0;
+  font-size: 12px;
+  color: #968d78;
+}
+
+.reschedule-options-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.reschedule-options-table th,
+.reschedule-options-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+/* 提升暗底次要文字對比度以符合 WCAG AA（>= 4.5:1）與高對比焦點可見度 */
+:root .hour-label,
+:root .calendar-footnote,
+:root .input-bottom > span,
+:root .assistant-disclaimer,
+:root .modal-form textarea::placeholder {
+  color: #968d78;
+}
+
+:root .month-day.outside-month .month-day-number {
+  color: #857b68;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent, #d97706);
+  outline-offset: 2px;
+}
+
+/* 窄螢幕下保留側邊欄類別與小組切換（避免 display: none 導致完全無法操作） */
+@media (max-width: 830px) {
+  .sidebar {
+    overflow-x: auto;
+  }
+  .side-section {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .side-section .section-heading,
+  .side-section .add-category {
+    flex-shrink: 0;
+  }
+  .side-section .category-list,
+  .side-section .group-list {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+    align-items: center;
+  }
+}

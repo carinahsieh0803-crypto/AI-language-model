@@ -2,22 +2,52 @@
 const STORAGE_KEY = "pending-group-invite";
 
 export function buildInviteLink(origin: string, code: string) {
-  return `${origin}/#invite=${code}`;
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  return `${cleanOrigin}/#invite=${encodeURIComponent(code)}`;
 }
 
 export function rememberInviteFromUrl() {
-  const match = window.location.hash.match(/invite=([A-Za-z0-9-]+)/);
-  if (match) window.localStorage.setItem(STORAGE_KEY, match[1]);
+  if (typeof window === "undefined") return;
+  try {
+    const match = window.location.hash.match(/(?:^#|&)invite=([A-Za-z0-9_-]+)/);
+    if (match) {
+      window.localStorage.setItem(STORAGE_KEY, match[1]);
+    }
+  } catch {
+    // 忽略隱私模式或沙箱禁用 localStorage 的情況
+  }
 }
 
 export function getPendingInvite() {
+  if (typeof window === "undefined") return null;
   rememberInviteFromUrl();
-  return window.localStorage.getItem(STORAGE_KEY);
+  try {
+    return window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export function clearPendingInvite() {
-  window.localStorage.removeItem(STORAGE_KEY);
-  if (window.location.hash.includes("invite=")) {
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // 忽略 storage 存取錯誤
+  }
+  try {
+    if (/(?:^#|&)invite=/.test(window.location.hash)) {
+      const cleanedHash = window.location.hash
+        .replace(/^#/, "")
+        .split("&")
+        .filter((part) => !part.startsWith("invite="))
+        .join("&");
+      const nextUrl = window.location.pathname
+        + window.location.search
+        + (cleanedHash ? `#${cleanedHash}` : "");
+      window.history.replaceState(null, "", nextUrl);
+    }
+  } catch {
+    // 忽略 history.replaceState 失敗
   }
 }

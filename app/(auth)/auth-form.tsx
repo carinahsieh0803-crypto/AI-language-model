@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { createClient } from "../../lib/supabase/client";
 import { rememberInviteFromUrl } from "../../lib/invite";
 import { ThemeToggle } from "../../components/common/theme-toggle";
@@ -20,20 +20,31 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
   const [errors, setErrors] = useState<FieldErrors>({});
   const [notice, setNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const { lang, setLang, t } = useLanguage();
   // 送出表單是非同步流程，這裡永遠取得「當下」的語言
   const tn = (key: TranslationKey, params?: Record<string, string | number>) => translate(getLang(), key, params);
 
-  // 從邀請連結被導到登入頁時，先記住邀請碼
-  useEffect(() => { rememberInviteFromUrl(); }, []);
+  // 從邀請連結被導到登入頁時，先記住邀請碼；並在頁面隱藏/卸載時清除敏感表單狀態
+  useEffect(() => {
+    rememberInviteFromUrl();
+    const formEl = formRef.current;
+    return () => {
+      formEl?.reset();
+      setErrors({});
+      setNotice("");
+    };
+  }, []);
 
   async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submittingRef.current) return;
     setNotice("");
 
     const formData = new FormData(event.currentTarget);
-    const fullName = String(formData.get("fullName") ?? "").trim();
-    const email = String(formData.get("email") ?? "").trim();
+    const fullName = String(formData.get("fullName") ?? "").trim().slice(0, 100);
+    const email = String(formData.get("email") ?? "").trim().slice(0, 254);
     const password = String(formData.get("password") ?? "");
     const confirmPassword = String(formData.get("confirmPassword") ?? "");
     const nextErrors: FieldErrors = {};
@@ -48,7 +59,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
       nextErrors.email = tn("auth.errEmailFormat");
     }
 
-    if (!password) {
+    if (!password || !password.trim()) {
       nextErrors.password = tn("auth.errPassword");
     } else if (isRegister && password.length < 8) {
       nextErrors.password = tn("auth.errPasswordLen");
@@ -63,7 +74,9 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
+    submittingRef.current = true;
     setIsSubmitting(true);
+    let navigating = false;
     try {
       if (isRegister) {
         const supabase = createClient();
@@ -82,7 +95,8 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
           setNotice(tn("auth.signOutFail", { msg: signOutError.message }));
           return;
         }
-        window.location.assign("/login?registered=1");
+        navigating = true;
+        window.location.href = "/login?registered=1";
         return;
       }
 
@@ -98,11 +112,15 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
         return;
       }
 
-      window.location.assign(new URL("/", window.location.href));
+      navigating = true;
+      window.location.href = "/";
     } catch {
       setNotice(tn("auth.unavailable"));
     } finally {
-      setIsSubmitting(false);
+      if (!navigating) {
+        submittingRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   }
 
@@ -132,7 +150,7 @@ export function AuthForm({ mode }: { mode: AuthMode }) {
           {isRegister ? t("auth.registerDesc") : t("auth.loginDesc")}
         </p>
 
-        <form className="auth-form" noValidate onSubmit={submitForm}>
+        <form ref={formRef} className="auth-form" noValidate onSubmit={submitForm}>
           {isRegister && (
             <label className="auth-field" htmlFor="fullName">
               {t("auth.fullName")}

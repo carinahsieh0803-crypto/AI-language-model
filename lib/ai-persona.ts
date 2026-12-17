@@ -47,14 +47,18 @@ export function personaStoreStorageKey(userId: string) {
 }
 
 export function normalizePersona(raw: Partial<AiPersona> | null | undefined): AiPersona {
-  const name = raw?.name?.trim() || DEFAULT_AI_PERSONA.name;
-  const tone: PersonaTone = raw?.tone && raw.tone in TONE_LABELS ? raw.tone : DEFAULT_AI_PERSONA.tone;
+  const name = typeof raw?.name === "string" && raw.name.trim()
+    ? raw.name.trim().slice(0, 60)
+    : DEFAULT_AI_PERSONA.name;
+  const tone: PersonaTone = typeof raw?.tone === "string" && Object.hasOwn(TONE_LABELS, raw.tone)
+    ? (raw.tone as PersonaTone)
+    : DEFAULT_AI_PERSONA.tone;
   const catchphrase = typeof raw?.catchphrase === "string"
-    ? raw.catchphrase.trim()
+    ? raw.catchphrase.trim().slice(0, 120)
     : DEFAULT_AI_PERSONA.catchphrase;
   const rawStrict = Number(raw?.strictness ?? DEFAULT_AI_PERSONA.strictness);
   const strictness = Math.min(5, Math.max(1, Math.round(Number.isFinite(rawStrict) ? rawStrict : 3))) as 1 | 2 | 3 | 4 | 5;
-  const description = typeof raw?.description === "string" ? raw.description.trim() : "";
+  const description = typeof raw?.description === "string" ? raw.description.trim().slice(0, 400) : "";
   return { name, tone, catchphrase, strictness, ...(description ? { description } : {}) };
 }
 
@@ -171,7 +175,9 @@ export function deleteSavedPersona(store: PersonaStore, personaId: string): Pers
   const target = store.personas.find((p) => p.id === personaId);
   if (!target || target.isDefault) return store;
   const remaining = store.personas.filter((p) => p.id !== personaId);
-  const nextActiveId = store.activeId === personaId ? remaining[0].id : store.activeId;
+  const nextActiveId = store.activeId === personaId
+    ? (remaining[0]?.id ?? DEFAULT_SAVED_PERSONA.id)
+    : store.activeId;
   return normalizePersonaStore({ activeId: nextActiveId, personas: remaining });
 }
 

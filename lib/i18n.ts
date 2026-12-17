@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 
 /**
  * 全站中 / 英文切換。
@@ -317,16 +317,16 @@ const zh = {
   "x.conflictReplacementFail": "取代行程失敗：{msg}",
   "x.repeatLimit": "連續日期範圍最多 365 天。",
   "x.rescheduleConfirmTitle": "確認移動原行程並新增固定行程？",
-  "x.rescheduleConfirmBody": "只有按下「確定移動並新增」才會修改行程；取消會保留原安排不變。",
-  "x.rescheduleConfirm": "確定移動並新增",
-  "x.rescheduleCancel": "不確定，保留原行程",
+  "x.rescheduleConfirmBody": "只有按下「確認移動並新增」才會修改行程；取消會保留原安排不變。",
+  "x.rescheduleConfirm": "確認移動並新增",
+  "x.rescheduleCancel": "暫不變更，保留原行程",
   "x.rescheduleSaved": "原行程已移到替代空檔，固定行程已新增。",
   "x.rescheduleNoRoom": "期限還剩 {days} 天，但「{titles}」在期限內找不到可移動的空檔，原行程沒有變更。",
   "x.rescheduleFail": "重新安排失敗：{msg}",
   "x.rescheduleRollbackFail": "原行程還原失敗，請立即檢查行事曆。",
   "x.bulkGroupNote": "包含小組行程，只會刪除你在小組中的行程，其他成員的行程仍會保留。",
   "x.bulkLockedNote": "包含已鎖定的行程。",
-  "x.bulkConfirm": "確定要一鍵刪除這 {n} 筆行程嗎？{notes}",
+  "x.bulkConfirm": "確認要一鍵刪除這 {n} 筆行程嗎？{notes}",
   "x.bulkFail": "批次刪除失敗：{msg}",
   "x.bulkGroupFail": "小組行程批次刪除失敗：{msg}",
   "x.bulkNone": "沒有刪除任何行程（可能沒有刪除權限）",
@@ -334,7 +334,7 @@ const zh = {
   "x.deleteAll": "一鍵全部刪除（{n} 筆）",
   "x.personaSwitched": "已切換人設為「{name}」",
   "x.personaSaved": "已儲存並切換為「{name}」",
-  "x.confirmDelPersona": "確定要刪除人設「{name}」嗎？\n與這個人設的所有聊天紀錄都會完整保留。",
+  "x.confirmDelPersona": "確認要刪除人設「{name}」嗎？\n與這個人設的所有聊天紀錄都會完整保留。",
   "x.personaDeleted": "已刪除人設「{name}」，聊天紀錄已保留",
   "x.renameFail": "修改組名失敗：{msg}",
   "x.renameOwnerOnly": "只有小組建立者可以修改組名",
@@ -413,12 +413,12 @@ const zh = {
   "x.saveName": "儲存名稱",
 
   // ---- DeleteGroupButton ----
-  "dg.button": "刪除／退出小組",
+  "dg.button": "刪除／離開小組",
   "dg.busy": "處理中...",
   "dg.readFail": "讀取小組失敗：{msg}",
   "dg.reLogin": "請重新登入",
-  "dg.confirmDelete": "確定要刪除「{name}」嗎？\n小組行程和成員名單會一起刪除，所有成員都看不到，而且無法復原。",
-  "dg.confirmLeave": "確定要退出「{name}」嗎？\n之後需要邀請連結才能重新加入。",
+  "dg.confirmDelete": "確認要刪除「{name}」嗎？\n小組行程和成員名單會一起刪除，所有成員都看不到，而且無法復原。",
+  "dg.confirmLeave": "確認要離開「{name}」嗎？\n之後需要邀請連結才能重新加入。",
   "dg.fail": "操作失敗：{msg}",
 
   // ---- 登入 / 註冊頁 ----
@@ -551,7 +551,7 @@ const en: Record<TranslationKey, string> = {
   "ai.modeBar": "Study planning mode",
   "ai.greet": "Hi, {name}!",
   "ai.intro": "I'm {persona}. What shall we plan?",
-  "ai.welcomeBody": "Supports MCP tool scheduling and exam-countdown study plans ({mode}). Nothing is written to your calendar, and study blocks are locked, only after you confirm.",
+  "ai.welcomeBody": "Supports MCP tool scheduling and exam-countdown study plans ({mode}). Events are written to your calendar and study blocks are locked only after you confirm.",
   "ai.periodTitle": "How time blocks work: ",
   "ai.periodTail": ". With no time specified, I schedule from 08:00 onward first.",
   "ai.placeholder": "Tell me what you'd like to schedule…",
@@ -904,7 +904,7 @@ export function translate(
   const template = dictionaries[lang][key] ?? dictionaries.zh[key] ?? key;
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    name in params ? String(params[name]) : match,
+    Object.hasOwn(params, name) ? String(params[name]) : match,
   );
 }
 
@@ -912,6 +912,13 @@ export function translate(
 
 const listeners = new Set<() => void>();
 let currentLang: Lang | null = null;
+let storageListenerAttached = false;
+
+function handleStorageChange(event: StorageEvent) {
+  if (event.key !== STORAGE_KEY) return;
+  currentLang = event.newValue === "en" ? "en" : "zh";
+  listeners.forEach((listener) => listener());
+}
 
 export function getLang(): Lang {
   if (typeof window === "undefined") return "zh";
@@ -931,15 +938,16 @@ function getServerLang(): Lang {
 
 function subscribe(onChange: () => void) {
   listeners.add(onChange);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY) return;
-    currentLang = event.newValue === "en" ? "en" : "zh";
-    onChange();
-  };
-  window.addEventListener("storage", onStorage);
+  if (!storageListenerAttached && typeof window !== "undefined") {
+    window.addEventListener("storage", handleStorageChange);
+    storageListenerAttached = true;
+  }
   return () => {
     listeners.delete(onChange);
-    window.removeEventListener("storage", onStorage);
+    if (listeners.size === 0 && storageListenerAttached && typeof window !== "undefined") {
+      window.removeEventListener("storage", handleStorageChange);
+      storageListenerAttached = false;
+    }
   };
 }
 
@@ -961,8 +969,10 @@ export function useLanguage() {
     document.documentElement.lang = lang === "en" ? "en" : "zh-Hant";
   }, [lang]);
 
-  const t = (key: TranslationKey, params?: Record<string, string | number>) =>
-    translate(lang, key, params);
+  const t = useCallback(
+    (key: TranslationKey, params?: Record<string, string | number>) => translate(lang, key, params),
+    [lang],
+  );
 
   return { lang, setLang, t };
 }
@@ -981,16 +991,19 @@ const MONTH_LONG = [
 ];
 
 export function formatDateLabel(date: Date, lang: Lang) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
   return lang === "en"
     ? `${MONTH_SHORT[date.getMonth()]} ${date.getDate()}`
     : `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
 export function formatWeekdayLabel(date: Date, lang: Lang) {
-  return WEEKDAY_NAMES[lang][(date.getDay() + 6) % 7];
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
+  return WEEKDAY_NAMES[lang][(date.getDay() + 6) % 7] ?? "";
 }
 
 export function formatMonthYear(date: Date, lang: Lang) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return "";
   return lang === "en"
     ? `${MONTH_LONG[date.getMonth()]} ${date.getFullYear()}`
     : `${date.getFullYear()}年${date.getMonth() + 1}月`;

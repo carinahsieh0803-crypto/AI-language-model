@@ -10,11 +10,67 @@ const WEEKDAYS = "一二三四五六日天";
 type When = { dates?: string[]; deadline?: string; period?: string; repeatDaily?: boolean };
 
 function toNumber(value: string) {
-  if (/^\d/.test(value)) return Number(value);
+  if (/^\d+(?:\.\d+)?$/.test(value)) return Number(value);
+  if (!/^(?:[一二兩三四五六七八九]?十[一二三四五六七八九]?|[一二兩三四五六七八九])$/.test(value)) {
+    return Number.NaN;
+  }
   const digit = (c: string) => (c === "兩" ? 2 : "一二三四五六七八九".indexOf(c) + 1);
   if (!value.includes("十")) return digit(value);
   const [tens, ones] = value.split("十");
   return (tens ? digit(tens) : 1) * 10 + (ones ? digit(ones) : 0);
+}
+
+const TRAILING_FILLER_TOKENS = [
+  "幫我們安排",
+  "幫我們排",
+  "幫我安排",
+  "幫我排",
+  "改早一點",
+  "改晚一點",
+  "早一點",
+  "晚一點",
+  "幫我",
+  "安排",
+  "排程",
+  "排入",
+  "時間",
+  "時段",
+  "行程",
+  "改早",
+  "早點",
+  "提早",
+  "提前",
+  "往前",
+  "改晚",
+  "晚點",
+  "延後",
+  "推遲",
+  "往後",
+  "一下",
+  "的",
+  "吧",
+  "嗎",
+  "喔",
+];
+
+function stripTrailingFillerLinear(value: string): string {
+  let out = value;
+  while (out.length > 0) {
+    const trimmed = out.replace(/[\s。.!?:]+$/u, "");
+    let matched = false;
+    for (const token of TRAILING_FILLER_TOKENS) {
+      if (trimmed.endsWith(token)) {
+        out = trimmed.slice(0, trimmed.length - token.length);
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      out = trimmed;
+      break;
+    }
+  }
+  return out;
 }
 
 function addDays(date: Date, days: number) {
@@ -37,25 +93,32 @@ function extractDate(input: string, now: Date): { rest: string; when: When; erro
 
   const resolveMonthDay = (year: number | undefined, month: number, day: number) => {
     const resolvedYear = year ?? today.getFullYear();
-    let date = new Date(resolvedYear, month - 1, day, 12);
-    if (year === undefined && today.getTime() - date.getTime() > 180 * 86_400_000) {
-      date = new Date(today.getFullYear() + 1, month - 1, day, 12);
+    let targetYear = resolvedYear;
+    if (year === undefined) {
+      const tentative = new Date(resolvedYear, month - 1, day, 12);
+      if (today.getTime() - tentative.getTime() > 180 * 86_400_000) {
+        targetYear = resolvedYear + 1;
+      }
     }
-    if (date.getFullYear() !== (year ?? date.getFullYear()) || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    const date = new Date(targetYear, month - 1, day, 12);
+    if (date.getFullYear() !== targetYear || date.getMonth() !== month - 1 || date.getDate() !== day) {
       return null;
     }
     return date;
   };
 
-  if ((match = take(/(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*[日號]?\s*(?:到|至|~|～|-|–|—)\s*(?:(?:(\d{4})\s*[-/年]\s*)?(\d{1,2})\s*(?:月|\/)\s*)?(\d{1,2})\s*[日號]?/))) {
+  if ((match = take(/(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})|(\d{1,2})\s*(?:月|\/)\s*(\d{1,2}))\s*[日號]?\s*(?:到|至|~|～|-|–|—)\s*(?:(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})|(?:(\d{1,2})\s*(?:月|\/)\s*)?(\d{1,2}))\s*[日號]?/))) {
     const year1 = match[1] ? Number(match[1]) : undefined;
-    const month1 = Number(match[2]);
-    const day1 = Number(match[3]);
-    const year2 = match[4] ? Number(match[4]) : year1;
-    const month2 = match[5] ? Number(match[5]) : month1;
-    const day2 = Number(match[6]);
+    const month1 = Number(match[2] ?? match[4]);
+    const day1 = Number(match[3] ?? match[5]);
+    const year2 = match[6] ? Number(match[6]) : year1;
+    const month2 = Number(match[7] ?? match[9] ?? month1);
+    const day2 = Number(match[8] ?? match[10]);
     const startDate = resolveMonthDay(year1, month1, day1);
-    const endDate = resolveMonthDay(year2, month2, day2);
+    let endDate = resolveMonthDay(year2, month2, day2);
+    if (startDate && endDate && endDate < startDate && year2 === undefined) {
+      endDate = resolveMonthDay(startDate.getFullYear() + 1, month2, day2);
+    }
     if (!startDate) return { rest, when, error: `沒有 ${month1}/${day1} 這個日期。` };
     if (!endDate) return { rest, when, error: `沒有 ${month2}/${day2} 這個日期。` };
     if (endDate < startDate) return { rest, when, error: "結束日期不能早於開始日期。" };
@@ -127,10 +190,11 @@ function extractDate(input: string, now: Date): { rest: string; when: When; erro
   ));
   if (repeatMatch) {
     const days = toNumber(repeatMatch[1] ?? "");
-    if (days > 0) {
+    if (Number.isFinite(days) && days > 0) {
+      const cappedDays = Math.min(Math.floor(days), 365);
       const start = when.dates?.[0] ? parseDateKey(when.dates[0]) : today;
-      when.deadline = getDateKey(addDays(start, days));
-      when.dates = undefined;
+      when.dates = Array.from({ length: cappedDays }, (_, index) => getDateKey(addDays(start, index)));
+      when.deadline = undefined;
       when.repeatDaily = true;
       rest = rest.replace(repeatMatch[0], " ").replace(/^\s*(?:起|開始)/, " ");
     }
@@ -140,8 +204,10 @@ function extractDate(input: string, now: Date): { rest: string; when: When; erro
     rest = rest.replace(new RegExp(`(?:下下|下個|下|這個|這|本)?(?:週|周|星期|禮拜)[${WEEKDAYS}](?!末)`, "g"), " ");
   }
 
-  if (when.dates && /^\s*(之前|以前|前)/.test(rest.slice(match?.index ?? 0))) {
-    rest = rest.replace(/之前|以前|前/, " ");
+  const matchIdx = match?.index ?? 0;
+  const deadlineSuffixMatch = when.dates ? rest.slice(matchIdx).match(/^\s*(之前|以前|前)/) : null;
+  if (when.dates && deadlineSuffixMatch) {
+    rest = rest.slice(0, matchIdx) + " " + rest.slice(matchIdx + deadlineSuffixMatch[0].length);
     when.deadline = when.dates[0];
     when.dates = undefined;
   }
@@ -160,15 +226,19 @@ function periodWindow(period: string | undefined): TimeRange | undefined {
 
 function toHour(raw: string, minutes: string | undefined, half: boolean, period: string | undefined) {
   let hour = toNumber(raw);
+  const mins = half ? 30 : Number(minutes ?? 0);
+  if (!Number.isFinite(hour) || !Number.isFinite(mins) || hour < 0 || hour > 24 || mins < 0 || mins >= 60) {
+    return Number.NaN;
+  }
   if (period === "下午" || period === "傍晚" || period === "晚上" || period === "晚間") {
-    if (hour < 12) hour += 12;
+    if (hour > 0 && hour < 12) hour += 12;
     else if (hour === 12 && period !== "下午") hour = 24;
   } else if (period === "中午") {
-    if (hour < 5) hour += 12;
+    if (hour > 0 && hour < 5) hour += 12;
   } else if (!period && hour >= 1 && hour <= 5) {
     hour += 12;
   }
-  return hour + (half ? 0.5 : Number(minutes ?? 0) / 60);
+  return hour + mins / 60;
 }
 
 function parseSingleSegment(segment: string, now: Date, inherited: When) {
@@ -208,41 +278,49 @@ function parseSingleSegment(segment: string, now: Date, inherited: When) {
   if (countMatch) rest = rest.replace(countMatch[0], " ");
 
   const clock = `(${NUM})\\s*(?::(\\d{2})|點(?:(半)|(\\d{1,2})分?)?)`;
-  const rangeMatch = rest.match(new RegExp(`(\\d{1,2}|[一二兩三四五六七八九十]+)\\s*(?::(\\d{2})|點(半)?)?\\s*(?:到|至|-|–|—|~|～)\\s*${clock}`));
+  const endPeriodGroup = `(凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間)?\\s*`;
+  const rangeMatch = rest.match(new RegExp(`(\\d{1,2}|[一二兩三四五六七八九十]+)\\s*(?::(\\d{2})|點(半)?)?\\s*(?:到|至|-|–|—|~|～)\\s*${endPeriodGroup}${clock}`));
   const timeMatch = rangeMatch ? null : rest.match(new RegExp(`${clock}\\s*(之後|以後|後|起|之前|以前|前)?`));
   let start: number | undefined;
   let windowBound: TimeRange | undefined;
   if (rangeMatch) {
+    const endPeriod = rangeMatch[4] || period;
     const rangeStart = toHour(rangeMatch[1], rangeMatch[2], Boolean(rangeMatch[3]), period);
-    let rangeEnd = toHour(rangeMatch[4], rangeMatch[5] ?? rangeMatch[7], Boolean(rangeMatch[6]), period);
-    if (rangeEnd <= rangeStart && rangeEnd + 12 > rangeStart) rangeEnd += 12;
-    if (duration !== undefined || rangeEnd - rangeStart > 4) {
-      windowBound = { start: rangeStart, end: rangeEnd };
-    } else {
-      start = rangeStart;
-      duration = rangeEnd - rangeStart;
+    let rangeEnd = toHour(rangeMatch[5], rangeMatch[6] ?? rangeMatch[8], Boolean(rangeMatch[7]), endPeriod);
+    if (Number.isFinite(rangeStart) && Number.isFinite(rangeEnd)) {
+      if (rangeEnd < rangeStart && !rangeMatch[4] && rangeEnd + 12 > rangeStart) rangeEnd += 12;
+      if (rangeEnd > rangeStart) {
+        if (duration !== undefined || rangeEnd - rangeStart > 4) {
+          windowBound = { start: rangeStart, end: rangeEnd };
+        } else {
+          start = rangeStart;
+          duration = rangeEnd - rangeStart;
+        }
+      }
     }
     rest = rest.replace(rangeMatch[0], " ");
   } else if (timeMatch && !(timeMatch[0].trim() === "一點" && !period)) {
     const hour = toHour(timeMatch[1], timeMatch[2] ?? timeMatch[4], Boolean(timeMatch[3]), period);
     const modifier = timeMatch[5];
-    if (modifier === "之後" || modifier === "以後" || modifier === "後" || modifier === "起") {
-      windowBound = { start: hour, end: 24 };
-    } else if (modifier === "之前" || modifier === "以前" || modifier === "前") {
-      windowBound = { start: 6, end: hour };
-    } else {
-      start = hour;
+    if (Number.isFinite(hour)) {
+      if (modifier === "之後" || modifier === "以後" || modifier === "後" || modifier === "起") {
+        windowBound = { start: hour, end: 24 };
+      } else if (modifier === "之前" || modifier === "以前" || modifier === "前") {
+        windowBound = { start: 6, end: hour };
+      } else {
+        start = hour;
+      }
     }
     rest = rest.replace(timeMatch[0], " ");
   }
 
   const shiftPattern = "(?:改早一點|改早|早一點|早點|提早|提前|往前|改晚一點|改晚|晚一點|晚點|延後|推遲|往後)";
   const filler = `接下來|原先|原本|原行程|固定|一定要|必須|硬要|就要|無論如何|不可更動|不可調整|請|麻煩|可以|能不能|能|幫我們|幫我|幫忙|幫|替我|我想要|我想|我要|我|想要|需要|安排|排程|排入|排(?!球|練|舞)|排掉|預留|新增|加入|找一個|找個|找一段|找|給|時間|時段|其他時間段|其他時間|其他時段|改到|移到|挪到|行事曆|行程|把|一下|一段|一個|在|的|去|要|有|${shiftPattern}`;
-  let title = rest
-    .replace(/\s+/g, " ")
-    .replace(new RegExp(`^(?:${filler}|\\s|[。.!?:])+`), "")
-    .replace(new RegExp(`(?:幫我們安排|幫我們排|幫我安排|幫我排|幫我|安排|排程|排入|時間|時段|行程|${shiftPattern}|的|吧|嗎|喔|一下|\\s|[。.!?:])+$`), "")
-    .trim();
+  let title = stripTrailingFillerLinear(
+    rest
+      .replace(/\s+/g, " ")
+      .replace(new RegExp(`^(?:${filler}|\\s|[。.!?:])+`), ""),
+  ).trim();
   if (itemCount) {
     title = title
       .replace(/^(?:讀|念|唸|看|複習|預習)\s*/u, "")
@@ -460,14 +538,17 @@ export function planFromMessage(
         : periodWin ?? { start: 6, end: 24 };
     if (fullWindow.start < 6) return { success: false, reply: "行事曆的時間是早上 06:00 到晚上 24:00，請換一個時段。" };
     if (fullWindow.end > 24) return { success: false, reply: "這個時段會超過晚上 12 點，請拆開安排。" };
-    if (fullWindow.end - fullWindow.start < duration) {
+    if (fullWindow.end <= fullWindow.start) {
+      return { success: false, reply: `「${parsed.title}」指定的時段與時間條件互相衝突，請調整時間。` };
+    }
+    if (fullWindow.end - fullWindow.start + 1e-6 < duration) {
       return { success: false, reply: `「${parsed.title}」指定的時段範圍（${clockText(fullWindow.start)}–${clockText(fullWindow.end)}）不足 ${Math.round(duration * 100) / 100} 小時，請調整時間。` };
     }
 
     let dateKeys = when.dates;
     if (!dateKeys) {
       const horizonDays = when.deadline
-        ? Math.max(0, Math.ceil(
+        ? Math.max(0, Math.round(
           (parseDateKey(when.deadline).getTime() - parseDateKey(todayKey).getTime()) / 86_400_000,
         ))
         : 14;
@@ -516,9 +597,11 @@ export function planFromMessage(
 
     // 「下週每天」等重複指令必須逐日建立提案，不能只取整週第一個空檔。
     // 每天各自檢查忙碌時段，並把已選時段加入 extraBusy，避免同一天的其他任務重疊。
+    const earliestKey = getDateKey(earliest);
+    const earliestHour = earliest.getHours() + earliest.getMinutes() / 60;
     const targetDates = when.repeatDaily && parsed.itemCount === undefined
-      ? dateKeys.filter((key) => key > todayKey
-        || (key === todayKey && (start === undefined || start >= earliest.getHours() + earliest.getMinutes() / 60)))
+      ? dateKeys.filter((key) => key > earliestKey
+        || (key === earliestKey && (start === undefined || start >= earliestHour)))
       : [undefined];
     if (when.repeatDaily && parsed.itemCount === undefined && targetDates.length === 0) {
       return { success: false, reply: `「${parsed.title}」指定的日期已經過了，可以改說「下週…」。` };
@@ -608,7 +691,7 @@ export function planFromMessage(
   }
 
   if (proposals.length === 0 && options.defaultTitle && sawSignal) {
-    return planFromMessage(`${input},${options.defaultTitle}`, options);
+    return planFromMessage(`${input},${options.defaultTitle}`, { ...options, defaultTitle: undefined });
   }
   if (proposals.length === 0) {
     return { success: false, reply: `${sawSignal ? "要安排什麼事情呢？" : "我可以幫你排行程或查空檔。"}${EXAMPLE}` };
@@ -626,9 +709,10 @@ export function findEventsToDelete<T extends { title: string; date: string; star
   items: T[],
   now = new Date(),
 ): T[] {
-  const normalized = input.normalize("NFKC");
+  const normalized = input.slice(0, 4000).normalize("NFKC");
   const matchAll = /所有|全部/.test(normalized);
   const dated = extractDate(normalized, now);
+  if (dated.error) return [];
   let rest = dated.rest;
   const period = rest.match(/凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|晚間/)?.[0];
   if (period) rest = rest.replace(period, " ");
@@ -636,7 +720,7 @@ export function findEventsToDelete<T extends { title: string; date: string; star
     .replace(/刪除|刪掉|刪了|移除|取消|隱藏|自己|幫我|幫忙|請|麻煩|可以|我想要|我想|我要|我的|個人|小組|行事曆|行程|安排|裡面|裡的|裡|中的|所有|全部|那個|這個|一下|在|把|將|從|的|吧|嗎|[\s,。.!?！？、]/g, "")
     .trim();
   const window = periodWindow(period);
-  if (!matchAll && !keyword && !dated.when.dates && !window) return [];
+  if (!matchAll && !keyword && !dated.when.dates && !dated.when.deadline && !window) return [];
 
   const studySynonyms = /^(?:讀書|念書|唸書|看書|自習|複習|學習)$/;
   const funSynonyms = /^(?:娛樂|遊戲|休息|玩)$/;
@@ -646,7 +730,7 @@ export function findEventsToDelete<T extends { title: string; date: string; star
       if (!keyword) return true;
       // 「小組釣魚」也能用「釣魚」找到；句子裡有多餘的字也不影響；亦支援比對類別名稱與常見同義詞
       const name = item.title.replace(/小組/g, "") || item.title;
-      if (input.includes(name) || item.title.includes(keyword)) return true;
+      if ((name.length >= 2 && normalized.includes(name)) || item.title.includes(keyword)) return true;
       if (item.category) {
         if (item.category.includes(keyword)) return true;
         if (studySynonyms.test(keyword) && item.category === "學習") return true;
@@ -655,6 +739,7 @@ export function findEventsToDelete<T extends { title: string; date: string; star
       return false;
     })
     .filter((item) => !dated.when.dates || dated.when.dates.includes(item.date))
+    .filter((item) => !dated.when.deadline || item.date < dated.when.deadline)
     .filter((item) => !window || (item.start >= window.start && item.start < window.end))
     // 即將到來的排前面
     .sort((left, right) => Number(left.date < todayKey) - Number(right.date < todayKey)

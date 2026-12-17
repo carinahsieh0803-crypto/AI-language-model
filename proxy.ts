@@ -10,19 +10,39 @@ async function isSessionValid(
   supabase: SupabaseClient,
   request: NextRequest,
 ): Promise<boolean> {
-  const { data, error } = await supabase.auth.getClaims();
-  if (!error && typeof data?.claims?.sub === "string") return true;
-
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  if (!userError && userData.user) return true;
-
   const hasSessionCookie = request.cookies
     .getAll()
     .some((cookie) => cookie.name.startsWith("sb-"));
-  if (hasSessionCookie && process.env.NODE_ENV !== "production") {
+  if (!hasSessionCookie) {
+    return false;
+  }
+
+  let claimsErrorMsg: string | undefined;
+  try {
+    const { data, error } = await supabase.auth.getClaims();
+    if (!error && typeof data?.claims?.sub === "string" && data.claims.sub.trim().length > 0) {
+      return true;
+    }
+    claimsErrorMsg = error?.message;
+  } catch (err) {
+    claimsErrorMsg = err instanceof Error ? err.message : "getClaims threw";
+  }
+
+  let userErrorMsg: string | undefined;
+  try {
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    if (!userError && userData.user?.id) {
+      return true;
+    }
+    userErrorMsg = userError?.message;
+  } catch (err) {
+    userErrorMsg = err instanceof Error ? err.message : "getUser threw";
+  }
+
+  if (process.env.NODE_ENV !== "production") {
     console.error("[proxy] 已有 Supabase cookie 但驗證失敗：", {
-      getClaims: error?.message,
-      getUser: userError?.message,
+      getClaims: claimsErrorMsg,
+      getUser: userErrorMsg,
     });
   }
   return false;
@@ -76,5 +96,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!api(?:/|$)|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|manifest.webmanifest).*)"],
 };

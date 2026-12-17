@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { clearPendingInvite } from "@/lib/invite";
 import { createClient } from "@/lib/supabase/client";
 
 export function LogoutButton() {
@@ -21,8 +22,11 @@ export function LogoutButton() {
         return;
       }
 
+      // 清除殘留的待加入邀請碼，避免共用裝置下一位使用者誤加入。
+      clearPendingInvite();
+
       // 整頁重新載入，讓 proxy.ts 以已清除的 cookie 重新判斷登入狀態。
-      window.location.assign("/login");
+      window.location.href = "/login";
     } catch {
       setErrorMessage("登出失敗，請稍後再試。");
       setIsSigningOut(false);

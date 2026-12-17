@@ -1,12 +1,44 @@
 export type CalendarView = "week" | "month";
 
 export function getDateKey(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return `${String(date.getFullYear()).padStart(4, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+export function isValidDateKey(dateKey: string) {
+  if (typeof dateKey !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return false;
+  }
+  const [year, month, day] = dateKey.split("-").map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const parsed = new Date(0);
+  parsed.setFullYear(year, month - 1, day);
+  parsed.setHours(12, 0, 0, 0);
+  return (
+    parsed.getFullYear() === year
+    && parsed.getMonth() === month - 1
+    && parsed.getDate() === day
+  );
 }
 
 export function parseDateKey(dateKey: string) {
+  if (typeof dateKey !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return new Date(Number.NaN);
+  }
   const [year, month, day] = dateKey.split("-").map(Number);
-  return new Date(year, month - 1, day, 12);
+  const parsed = new Date(0);
+  parsed.setFullYear(year, month - 1, day);
+  parsed.setHours(12, 0, 0, 0);
+  if (
+    parsed.getFullYear() !== year
+    || parsed.getMonth() !== month - 1
+    || parsed.getDate() !== day
+  ) {
+    return new Date(Number.NaN);
+  }
+  return parsed;
 }
 
 export function getWeekStart(date: Date) {
@@ -47,6 +79,7 @@ export function shiftCalendarDate(
 ) {
   if (view === "week") {
     const shifted = new Date(anchor);
+    shifted.setHours(12, 0, 0, 0);
     shifted.setDate(shifted.getDate() + direction * 7);
     return shifted;
   }

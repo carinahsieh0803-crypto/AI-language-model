@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   findCommonAvailableRanges,
   type TimeRange,
@@ -24,15 +24,31 @@ export function CommonAvailabilityMatrix({
   busyRangesByDay,
   onClose,
 }: CommonAvailabilityMatrixProps) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const rangesByDay = useMemo(
     () => days.map((_, index) => findCommonAvailableRanges(
-      busyRangesByDay[index] ?? [],
+      busyRangesByDay[index] ?? [[]],
       { start: START_HOUR, end: END_HOUR },
       1,
     )),
     [busyRangesByDay, days],
   );
-  const hasAvailableHour = rangesByDay.some((ranges) => ranges.length > 0);
+  const hasAvailableHour = useMemo(
+    () =>
+      rangesByDay.some((ranges) =>
+        Array.from({ length: END_HOUR - START_HOUR }, (_, i) => START_HOUR + i).some((hour) =>
+          ranges.some((range) => range.start <= hour && range.end >= hour + 1),
+        ),
+      ),
+    [rangesByDay],
+  );
 
   return (
     <div className="matrix-backdrop" onMouseDown={(event) => {

@@ -48,8 +48,13 @@ export class McpServer {
       };
     }
 
+    const safeArgs = args && typeof args === "object" && !Array.isArray(args) ? args : {};
     const missing = (entry.definition.inputSchema.required ?? []).filter(
-      (field) => args[field] === undefined || args[field] === null || args[field] === "",
+      (field) =>
+        !Object.hasOwn(safeArgs, field)
+        || safeArgs[field] === undefined
+        || safeArgs[field] === null
+        || safeArgs[field] === "",
     );
     if (missing.length > 0) {
       return {
@@ -59,12 +64,11 @@ export class McpServer {
     }
 
     try {
-      return await entry.handler(args, context);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      return await entry.handler(safeArgs, context ?? {});
+    } catch {
       return {
         isError: true,
-        content: [{ type: "text", text: `執行 MCP 工具 ${name} 失敗：${message}` }],
+        content: [{ type: "text", text: `執行 MCP 工具 ${name} 失敗` }],
       };
     }
   }
@@ -73,10 +77,22 @@ export class McpServer {
     request: JsonRpcRequest,
     context: McpExecutionContext = {},
   ): Promise<JsonRpcResponse> {
+    if (!request || typeof request !== "object" || Array.isArray(request)) {
+      return {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid Request" },
+      };
+    }
+
+    const reqId = typeof request.id === "string" || typeof request.id === "number"
+      ? request.id
+      : null;
+
     if (request.jsonrpc !== "2.0" || typeof request.method !== "string") {
       return {
         jsonrpc: "2.0",
-        id: request.id ?? null,
+        id: reqId,
         error: { code: -32600, message: "Invalid Request" },
       };
     }
@@ -84,7 +100,7 @@ export class McpServer {
     if (request.method === "initialize") {
       return {
         jsonrpc: "2.0",
-        id: request.id,
+        id: reqId,
         result: {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
@@ -96,7 +112,7 @@ export class McpServer {
     if (request.method === "notifications/initialized" || request.method === "ping") {
       return {
         jsonrpc: "2.0",
-        id: request.id ?? null,
+        id: reqId,
         result: {},
       };
     }
@@ -104,36 +120,45 @@ export class McpServer {
     if (request.method === "tools/list") {
       return {
         jsonrpc: "2.0",
-        id: request.id,
+        id: reqId,
         result: this.listTools(),
       };
     }
 
     if (request.method === "tools/call") {
-      const params = request.params ?? {};
-      const name = typeof params.name === "string" ? params.name : "";
+      const params = request.params && typeof request.params === "object" && !Array.isArray(request.params)
+        ? request.params
+        : null;
+      const name = params && typeof params.name === "string" ? params.name : "";
       if (!name) {
         return {
           jsonrpc: "2.0",
-          id: request.id,
+          id: reqId,
           error: { code: -32602, message: "Missing required parameter: name" },
         };
       }
-      const args =
-        params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
-          ? (params.arguments as Record<string, unknown>)
-          : {};
+      if (
+        params?.arguments !== undefined
+        && (typeof params.arguments !== "object" || params.arguments === null || Array.isArray(params.arguments))
+      ) {
+        return {
+          jsonrpc: "2.0",
+          id: reqId,
+          error: { code: -32602, message: "Invalid parameter: arguments must be an object" },
+        };
+      }
+      const args = (params?.arguments as Record<string, unknown> | undefined) ?? {};
       const toolResult = await this.callTool(name, args, context);
       return {
         jsonrpc: "2.0",
-        id: request.id,
+        id: reqId,
         result: toolResult,
       };
     }
 
     return {
       jsonrpc: "2.0",
-      id: request.id,
+      id: reqId,
       error: { code: -32601, message: `Method not found: ${request.method}` },
     };
   }

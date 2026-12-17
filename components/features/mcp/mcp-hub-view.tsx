@@ -7,7 +7,11 @@ import type {
   McpToolDefinition,
   McpTransportType,
 } from "@/lib/mcp/types";
-import { callExternalMcpViaProxy } from "@/lib/mcp/external";
+import {
+  callExternalMcpViaProxy,
+  sanitizeCustomHeaders,
+  validateExternalMcpUrl,
+} from "@/lib/mcp/external";
 
 type McpHubViewProps = {
   servers: ExternalMcpServerConfig[];
@@ -22,7 +26,7 @@ type McpHubViewProps = {
 };
 
 function parseHeadersText(raw: string): Record<string, string> {
-  const result: Record<string, string> = {};
+  const draft: Record<string, string> = Object.create(null);
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -30,10 +34,12 @@ function parseHeadersText(raw: string): Record<string, string> {
     if (colonIdx > 0) {
       const k = trimmed.slice(0, colonIdx).trim();
       const v = trimmed.slice(colonIdx + 1).trim();
-      if (k) result[k] = v;
+      if (k && k !== "__proto__" && k !== "constructor" && k !== "prototype") {
+        draft[k] = v;
+      }
     }
   }
-  return result;
+  return sanitizeCustomHeaders(draft);
 }
 
 function formatHeadersText(headers?: Record<string, string>): string {
@@ -64,7 +70,10 @@ export function McpHubView({
   const [expandedServerId, setExpandedServerId] = useState<string | null>(null);
   const [toolTestOutput, setToolTestOutput] = useState<Record<string, string>>({});
   const [toolTestArgs, setToolTestArgs] = useState<Record<string, string>>({});
-  const [runningToolKey, setRunningToolKey] = useState<string | null>(null);
+  const [runningToolKeys, setRunningToolKeys] = useState<Record<string, boolean>>({});
+  const [isSubmittingServer, setIsSubmittingServer] = useState(false);
+  const [isAddingDemo, setIsAddingDemo] = useState(false);
+  const [busyServerIds, setBusyServerIds] = useState<Record<string, boolean>>({});
 
   const connectedCount = servers.filter((s) => s.enabled && serverStates[s.id]?.status === "connected").length;
   const externalToolCount = servers.reduce((sum, s) => {
@@ -83,38 +92,51 @@ export function McpHubView({
   }
 
   async function handleQuickAddDemoServer() {
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
-    const demoUrl = `${origin}/api/mcp/demo`;
-    const existing = servers.find((s) => s.url === demoUrl);
-    if (existing) {
-      await onTestServer(existing);
-      setExpandedServerId(existing.id);
-      onShowToast("已重新連線示範 MCP Server");
-      return;
-    }
+    if (isAddingDemo) return;
+    setIsAddingDemo(true);
+    try {
+      const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
+      const demoUrl = `${origin}/api/mcp/demo`;
+      const existing = servers.find((s) => s.url === demoUrl);
+      if (existing) {
+        const enabledServer = existing.enabled
+          ? existing
+          : { ...existing, enabled: true, updatedAt: new Date().toISOString() };
+        if (!existing.enabled) {
+          await onUpsertServer(enabledServer);
+        }
+        await onTestServer(enabledServer);
+        setExpandedServerId(enabledServer.id);
+        return;
+      }
 
-    const nowIso = new Date().toISOString();
-    const demoConfig: ExternalMcpServerConfig = {
-      id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `demo-mcp-${Date.now()}`,
-      name: "示範工具箱（Demo MCP）",
-      url: demoUrl,
-      transport: "http",
-      headers: {},
-      enabled: true,
-      requireConfirmation: false,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-    await onUpsertServer(demoConfig);
-    await onTestServer(demoConfig);
-    setExpandedServerId(demoConfig.id);
+      const nowIso = new Date().toISOString();
+      const demoConfig: ExternalMcpServerConfig = {
+        id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `demo-mcp-${Date.now()}`,
+        name: "示範工具箱（Demo MCP）",
+        url: demoUrl,
+        transport: "http",
+        headers: {},
+        enabled: true,
+        requireConfirmation: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await onUpsertServer(demoConfig);
+      await onTestServer(demoConfig);
+      setExpandedServerId(demoConfig.id);
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : "加入示範 MCP Server 失敗");
+    } finally {
+      setIsAddingDemo(false);
+    }
   }
 
   function openEditForm(server: ExternalMcpServerConfig) {
     setEditingId(server.id);
     setName(server.name);
     setUrl(server.url);
-    setTransport(server.transport);
+    setTransport(server.transport === "sse" ? "sse" : "http");
     setHeadersText(formatHeadersText(server.headers));
     setRequireConfirmation(server.requireConfirmation);
     setFormOpen(true);
@@ -122,55 +144,127 @@ export function McpHubView({
 
   async function handleSaveServer(event: FormEvent) {
     event.preventDefault();
+    if (isSubmittingServer) return;
     const trimmedName = name.trim();
     const trimmedUrl = url.trim();
     if (!trimmedName) {
       onShowToast("請輸入 MCP Server 名稱");
       return;
     }
-    if (!trimmedUrl) {
-      onShowToast("請輸入 MCP Server URL");
+    const urlCheck = validateExternalMcpUrl(trimmedUrl);
+    if (!urlCheck.ok) {
+      onShowToast(urlCheck.error);
       return;
     }
 
-    const nowIso = new Date().toISOString();
-    const existing = editingId ? servers.find((s) => s.id === editingId) : undefined;
-    const config: ExternalMcpServerConfig = {
-      id: existing?.id ?? (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `mcp-${Date.now()}`),
-      name: trimmedName,
-      url: trimmedUrl,
-      transport,
-      headers: parseHeadersText(headersText),
-      enabled: existing?.enabled ?? true,
-      requireConfirmation,
-      createdAt: existing?.createdAt ?? nowIso,
-      updatedAt: nowIso,
-    };
+    setIsSubmittingServer(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const existing = editingId ? servers.find((s) => s.id === editingId) : undefined;
+      const config: ExternalMcpServerConfig = {
+        id: existing?.id ?? (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `mcp-${Date.now()}`),
+        name: trimmedName,
+        url: trimmedUrl,
+        transport,
+        headers: parseHeadersText(headersText),
+        enabled: existing?.enabled ?? true,
+        requireConfirmation,
+        createdAt: existing?.createdAt ?? nowIso,
+        updatedAt: nowIso,
+      };
 
-    await onUpsertServer(config);
-    setFormOpen(false);
-    await onTestServer(config);
+      await onUpsertServer(config);
+      setFormOpen(false);
+      await onTestServer(config);
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : "儲存 MCP Server 失敗");
+    } finally {
+      setIsSubmittingServer(false);
+    }
+  }
+
+  async function handleDeleteServerClick(server: ExternalMcpServerConfig) {
+    if (busyServerIds[server.id]) return;
+    if (typeof window !== "undefined" && !window.confirm(`確認要刪除外部 MCP Server「${server.name}」嗎？`)) {
+      return;
+    }
+    setBusyServerIds((prev) => ({ ...prev, [server.id]: true }));
+    try {
+      await onDeleteServer(server.id);
+      if (editingId === server.id) {
+        setFormOpen(false);
+        setEditingId(null);
+      }
+      if (expandedServerId === server.id) {
+        setExpandedServerId(null);
+      }
+      const prefix = `${server.id}:`;
+      setToolTestArgs((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith(prefix))));
+      setToolTestOutput((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith(prefix))));
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : "刪除 MCP Server 失敗");
+    } finally {
+      setBusyServerIds((prev) => {
+        const next = { ...prev };
+        delete next[server.id];
+        return next;
+      });
+    }
+  }
+
+  async function handleToggleOrTest(server: ExternalMcpServerConfig, action: "toggle" | "test") {
+    if (busyServerIds[server.id]) return;
+    setBusyServerIds((prev) => ({ ...prev, [server.id]: true }));
+    try {
+      if (action === "toggle") {
+        await onUpsertServer({ ...server, enabled: !server.enabled, updatedAt: new Date().toISOString() });
+      } else {
+        await onTestServer(server);
+      }
+    } catch (err) {
+      onShowToast(err instanceof Error ? err.message : "操作失敗");
+    } finally {
+      setBusyServerIds((prev) => {
+        const next = { ...prev };
+        delete next[server.id];
+        return next;
+      });
+    }
   }
 
   async function handleRunExternalTool(server: ExternalMcpServerConfig, tool: McpToolDefinition) {
     const key = `${server.id}:${tool.name}`;
-    setRunningToolKey(key);
+    if (runningToolKeys[key]) return;
+    setRunningToolKeys((prev) => ({ ...prev, [key]: true }));
     try {
       const rawArgs = toolTestArgs[key]?.trim();
-      const parsedArgs = rawArgs ? (JSON.parse(rawArgs) as Record<string, unknown>) : {};
+      let parsedArgs: Record<string, unknown> = {};
+      if (rawArgs) {
+        const parsed: unknown = JSON.parse(rawArgs);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("參數必須為 JSON 物件，例如 {\"query\":\"test\"}");
+        }
+        parsedArgs = parsed as Record<string, unknown>;
+      }
       const out = await callExternalMcpViaProxy({
         action: "callTool",
         server,
         toolName: tool.name,
         arguments: parsedArgs,
       });
-      const text = out.result?.content.map((c) => c.text).join("\n") || JSON.stringify(out.result, null, 2);
+      const contentArr = Array.isArray(out.result?.content) ? out.result.content : [];
+      const text = contentArr.map((c) => c?.text ?? "").filter(Boolean).join("\n")
+        || JSON.stringify(out.result ?? {}, null, 2);
       setToolTestOutput((prev) => ({ ...prev, [key]: `(${out.durationMs}ms) ${text}` }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : "呼叫失敗";
       setToolTestOutput((prev) => ({ ...prev, [key]: `錯誤：${msg}` }));
     } finally {
-      setRunningToolKey(null);
+      setRunningToolKeys((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
     }
   }
 
@@ -237,8 +331,8 @@ export function McpHubView({
             <p>支援遠端 Streamable HTTP 與 SSE 傳輸協定，透過後端 API 代理連線以避免瀏覽器 CORS 限制。</p>
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" className="button secondary" onClick={() => void handleQuickAddDemoServer()}>
-              ⚡ 一鍵加入示範 MCP
+            <button type="button" className="button secondary" disabled={isAddingDemo} onClick={() => void handleQuickAddDemoServer()}>
+              {isAddingDemo ? "連線中…" : "⚡ 一鍵加入示範 MCP"}
             </button>
             <button type="button" className="button primary" onClick={openNewForm}>
               ＋ 新增 MCP Server
@@ -269,6 +363,7 @@ export function McpHubView({
             <label>
               伺服器端點 URL
               <input
+                type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://example.com/mcp"
@@ -282,6 +377,8 @@ export function McpHubView({
                 value={headersText}
                 onChange={(e) => setHeadersText(e.target.value)}
                 placeholder="Authorization: Bearer your-token"
+                autoComplete="off"
+                spellCheck={false}
               />
             </label>
             <label className="mcp-checkbox-row">
@@ -296,8 +393,8 @@ export function McpHubView({
               <button type="button" className="button secondary" onClick={() => setFormOpen(false)}>
                 取消
               </button>
-              <button type="submit" className="button primary">
-                {editingId ? "更新並測試連線" : "建立並測試連線"}
+              <button type="submit" className="button primary" disabled={isSubmittingServer}>
+                {isSubmittingServer ? "處理中…" : editingId ? "更新並測試連線" : "建立並測試連線"}
               </button>
             </div>
           </form>
@@ -321,16 +418,18 @@ export function McpHubView({
                     <div className="mcp-server-info">
                       <div className="mcp-server-title-row">
                         <strong>{server.name}</strong>
-                        <span className={`mcp-conn-pill is-${status}`}>
-                          {status === "connected"
-                            ? "已連線"
-                            : status === "connecting"
-                              ? "連線中"
-                              : status === "error"
-                                ? "連線失敗"
-                                : "未測試"}
+                        <span className={`mcp-conn-pill is-${!server.enabled ? "idle" : status}`}>
+                          {!server.enabled
+                            ? "已停用"
+                            : status === "connected"
+                              ? "已連線"
+                              : status === "connecting"
+                                ? "連線中"
+                                : status === "error"
+                                  ? "連線失敗"
+                                  : "未測試"}
                         </span>
-                        <span className="mcp-proto-tag">{server.transport.toUpperCase()}</span>
+                        <span className="mcp-proto-tag">{(server.transport ?? "http").toUpperCase()}</span>
                         {server.requireConfirmation && <span className="mcp-proto-tag">需確認</span>}
                       </div>
                       <div className="mcp-server-url">{server.url}</div>
@@ -340,11 +439,17 @@ export function McpHubView({
                       <button
                         type="button"
                         className="button secondary"
-                        onClick={() => onUpsertServer({ ...server, enabled: !server.enabled, updatedAt: new Date().toISOString() })}
+                        disabled={Boolean(busyServerIds[server.id])}
+                        onClick={() => void handleToggleOrTest(server, "toggle")}
                       >
                         {server.enabled ? "已啟用" : "已停用"}
                       </button>
-                      <button type="button" className="button secondary" onClick={() => onTestServer(server)}>
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={Boolean(busyServerIds[server.id])}
+                        onClick={() => void handleToggleOrTest(server, "test")}
+                      >
                         測試連線
                       </button>
                       <button
@@ -360,7 +465,8 @@ export function McpHubView({
                       <button
                         type="button"
                         className="button secondary danger"
-                        onClick={() => onDeleteServer(server.id)}
+                        disabled={Boolean(busyServerIds[server.id])}
+                        onClick={() => void handleDeleteServerClick(server)}
                       >
                         刪除
                       </button>
@@ -372,10 +478,10 @@ export function McpHubView({
                       {tools.length === 0 ? (
                         <p className="mcp-empty-inline">目前尚未載入工具，請先點擊「測試連線」。</p>
                       ) : (
-                        tools.map((tool) => {
+                        tools.map((tool, toolIdx) => {
                           const tKey = `${server.id}:${tool.name}`;
                           return (
-                            <div className="mcp-tool-row" key={tKey}>
+                            <div className="mcp-tool-row" key={`${tKey}:${toolIdx}`}>
                               <div className="mcp-tool-meta">
                                 <code>{tool.name}</code>
                                 <p>{tool.description || "無說明"}</p>
@@ -389,10 +495,10 @@ export function McpHubView({
                                 <button
                                   type="button"
                                   className="button secondary"
-                                  disabled={runningToolKey === tKey}
+                                  disabled={Boolean(runningToolKeys[tKey])}
                                   onClick={() => handleRunExternalTool(server, tool)}
                                 >
-                                  {runningToolKey === tKey ? "執行中…" : "測試執行"}
+                                  {runningToolKeys[tKey] ? "執行中…" : "測試執行"}
                                 </button>
                               </div>
                               {toolTestOutput[tKey] && (

@@ -1,5 +1,9 @@
 import { createClient } from "@/lib/supabase/client";
-import { loadLocalExternalMcpServers, saveLocalExternalMcpServers } from "./external";
+import {
+  loadLocalExternalMcpServers,
+  sanitizeCustomHeaders,
+  saveLocalExternalMcpServers,
+} from "./external";
 import type { ExternalMcpServerConfig } from "./types";
 
 type SupabaseMcpRow = {
@@ -16,14 +20,15 @@ type SupabaseMcpRow = {
 };
 
 function rowToConfig(row: SupabaseMcpRow): ExternalMcpServerConfig {
+  const safeHeaders = sanitizeCustomHeaders(row.headers ?? undefined);
   return {
     id: row.id,
     name: row.name,
     url: row.url,
     transport: row.transport === "sse" ? "sse" : "http",
-    headers: row.headers ?? undefined,
-    enabled: row.enabled,
-    requireConfirmation: row.require_confirmation,
+    headers: Object.keys(safeHeaders).length > 0 ? safeHeaders : undefined,
+    enabled: Boolean(row.enabled),
+    requireConfirmation: Boolean(row.require_confirmation),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -33,31 +38,30 @@ export async function loadExternalMcpServers(): Promise<{
   servers: ExternalMcpServerConfig[];
   storage: "supabase" | "local";
 }> {
-  const localServers = loadLocalExternalMcpServers();
   try {
     const supabase = createClient();
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
-      return { servers: localServers, storage: "local" };
+    const userId = userData.user?.id;
+    if (!userId) {
+      return { servers: loadLocalExternalMcpServers(), storage: "local" };
     }
 
     const { data, error } = await supabase
       .from("mcp_servers")
       .select("id,name,url,transport,headers,enabled,require_confirmation,created_at,updated_at")
+      .eq("user_id", userId)
       .order("created_at", { ascending: true });
 
     if (error || !data) {
-      return { servers: localServers, storage: "local" };
+      return { servers: loadLocalExternalMcpServers(userId), storage: "local" };
     }
 
     const synced = (data as SupabaseMcpRow[]).map(rowToConfig);
-    if (synced.length === 0 && localServers.length > 0) {
-      return { servers: localServers, storage: "local" };
-    }
-    saveLocalExternalMcpServers(synced);
+    // Supabase is authoritative for authenticated users (prevents cross-user leakage & deleted-server resurrection)
+    saveLocalExternalMcpServers(synced, userId);
     return { servers: synced, storage: "supabase" };
   } catch {
-    return { servers: localServers, storage: "local" };
+    return { servers: loadLocalExternalMcpServers(), storage: "local" };
   }
 }
 
@@ -69,24 +73,26 @@ export async function upsertExternalMcpServer(
   const nextList = exists
     ? currentList.map((item) => (item.id === server.id ? server : item))
     : [...currentList, server];
-  saveLocalExternalMcpServers(nextList);
 
   try {
     const supabase = createClient();
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
+    const userId = userData.user?.id;
+    saveLocalExternalMcpServers(nextList, userId);
+    if (!userId) {
       return { servers: nextList, storage: "local" };
     }
 
     const { error } = await supabase.from("mcp_servers").upsert({
       id: server.id,
-      user_id: userData.user.id,
+      user_id: userId,
       name: server.name,
       url: server.url,
       transport: server.transport,
-      headers: server.headers ?? {},
+      headers: sanitizeCustomHeaders(server.headers),
       enabled: server.enabled,
       require_confirmation: server.requireConfirmation,
+      created_at: server.createdAt,
       updated_at: server.updatedAt,
     });
 
@@ -95,6 +101,7 @@ export async function upsertExternalMcpServer(
     }
     return { servers: nextList, storage: "supabase" };
   } catch {
+    saveLocalExternalMcpServers(nextList);
     return { servers: nextList, storage: "local" };
   }
 }
@@ -104,21 +111,27 @@ export async function removeExternalMcpServer(
   currentList: ExternalMcpServerConfig[],
 ): Promise<{ servers: ExternalMcpServerConfig[]; storage: "supabase" | "local" }> {
   const nextList = currentList.filter((item) => item.id !== serverId);
-  saveLocalExternalMcpServers(nextList);
 
   try {
     const supabase = createClient();
     const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
+    const userId = userData.user?.id;
+    saveLocalExternalMcpServers(nextList, userId);
+    if (!userId) {
       return { servers: nextList, storage: "local" };
     }
 
-    const { error } = await supabase.from("mcp_servers").delete().eq("id", serverId);
+    const { error } = await supabase
+      .from("mcp_servers")
+      .delete()
+      .eq("id", serverId)
+      .eq("user_id", userId);
     if (error) {
       return { servers: nextList, storage: "local" };
     }
     return { servers: nextList, storage: "supabase" };
   } catch {
+    saveLocalExternalMcpServers(nextList);
     return { servers: nextList, storage: "local" };
   }
 }

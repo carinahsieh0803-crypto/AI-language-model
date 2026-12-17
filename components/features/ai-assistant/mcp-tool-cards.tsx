@@ -26,6 +26,30 @@ export function McpStatusBadge({
   );
 }
 
+const SENSITIVE_KEY_PATTERN = /token|secret|password|apikey|api_key|authorization|cookie|credential/i;
+
+function safeFormatJson(value: unknown, maxChars = 1200, pretty = false): string {
+  try {
+    const text = JSON.stringify(
+      value,
+      (key, val) => (key && SENSITIVE_KEY_PATTERN.test(key) ? "[REDACTED]" : val),
+      pretty ? 2 : undefined,
+    ) ?? "";
+    return text.length > maxChars ? `${text.slice(0, maxChars)}…（已截斷）` : text;
+  } catch {
+    return "[無法序列化]";
+  }
+}
+
+function formatResultText(result: McpExecutionRecord["result"], maxChars = 1200): string {
+  const blocks = Array.isArray(result?.content) ? result.content : [];
+  const joined = blocks
+    .map((block) => (typeof block?.text === "string" ? block.text : ""))
+    .filter(Boolean)
+    .join("\n");
+  return joined.length > maxChars ? `${joined.slice(0, maxChars)}…（已截斷）` : joined;
+}
+
 export function McpExecutionCardList({
   records,
   open,
@@ -39,7 +63,7 @@ export function McpExecutionCardList({
 
   return (
     <div className="mcp-trace-card">
-      <button type="button" className="mcp-trace-toggle" onClick={onToggle}>
+      <button type="button" className="mcp-trace-toggle" aria-expanded={open} onClick={onToggle}>
         <span>MCP 工具執行紀錄（{records.length}）</span>
         <span>{open ? "收合" : "展開"}</span>
       </button>
@@ -58,8 +82,8 @@ export function McpExecutionCardList({
                   {record.isError ? "錯誤" : "成功"}・{record.durationMs}ms
                 </span>
               </div>
-              <div className="mcp-trace-meta">參數：{JSON.stringify(record.arguments)}</div>
-              <div className="mcp-trace-meta">結果：{record.result.content[0]?.text ?? ""}</div>
+              <div className="mcp-trace-meta">參數：{safeFormatJson(record.arguments)}</div>
+              <div className="mcp-trace-meta">結果：{formatResultText(record.result)}</div>
             </div>
           ))}
         </div>
@@ -91,7 +115,7 @@ export function McpConfirmationCard({
             <strong>{item.serverName}</strong>
             <code>{item.toolName}</code>
           </div>
-          <pre className="mcp-confirm-args">{JSON.stringify(item.arguments, null, 2)}</pre>
+          <pre className="mcp-confirm-args">{safeFormatJson(item.arguments, 1500, true)}</pre>
         </div>
       ))}
       <div className="proposal-actions">

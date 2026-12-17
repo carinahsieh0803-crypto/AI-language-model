@@ -3,6 +3,8 @@ export type TimeRange = {
   end: number;
 };
 
+const TIME_EPSILON = 1e-6;
+
 export function isValidTimeRange({ start, end }: TimeRange) {
   return Number.isFinite(start) && Number.isFinite(end) && end > start;
 }
@@ -12,8 +14,11 @@ export function isPastSchedule(
   start: number,
   now = new Date(),
 ) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !Number.isFinite(start)) {
+    return true;
+  }
   const todayKey = [
-    now.getFullYear(),
+    String(now.getFullYear()).padStart(4, "0"),
     String(now.getMonth() + 1).padStart(2, "0"),
     String(now.getDate()).padStart(2, "0"),
   ].join("-");
@@ -28,7 +33,13 @@ export function isPastSchedule(
 }
 
 export function hasTimeConflict(candidate: TimeRange, existing: TimeRange[]) {
-  return existing.some((item) => candidate.start < item.end && candidate.end > item.start);
+  if (!isValidTimeRange(candidate)) return false;
+  return existing.some(
+    (item) =>
+      isValidTimeRange(item)
+      && candidate.start < item.end - TIME_EPSILON
+      && candidate.end > item.start + TIME_EPSILON,
+  );
 }
 
 export function normalizeRequiredText(value: string) {
@@ -88,7 +99,7 @@ export function findAvailableRanges(
     availableRanges.push({ start: cursor, end: window.end });
   }
 
-  return availableRanges.filter((range) => range.end - range.start >= durationHours);
+  return availableRanges.filter((range) => range.end - range.start + TIME_EPSILON >= durationHours);
 }
 
 export function findCommonAvailableRanges(
@@ -115,7 +126,7 @@ export function viewScheduleForMember(
   ownerId: string,
   memberIds: string[],
 ) {
-  if (!memberIds.includes(viewerId)) {
+  if (!memberIds.includes(viewerId) || !memberIds.includes(ownerId)) {
     return null;
   }
 
@@ -159,26 +170,26 @@ export function commitConfirmedProposals(
     existingItems.map((item) =>
       `${item.title}|${item.category}|${item.day}|${item.start}|${item.end}`),
   );
+  const committed = [...existingItems];
 
   for (const proposal of proposals) {
+    if (!isValidTimeRange(proposal)) {
+      throw new Error("VALIDATION_ERROR");
+    }
     const proposalKey = `${proposal.title}|${proposal.category}|${proposal.day}|${proposal.start}|${proposal.end}`;
     if (acceptedKeys.has(proposalKey)) continue;
 
     const conflict = hasTimeConflict(
       proposal,
-      existingItems.filter((item) => item.day === proposal.day),
+      committed.filter((item) => item.day === proposal.day),
     );
     if (conflict) {
       throw new Error("CONFLICT");
     }
+
+    acceptedKeys.add(proposalKey);
+    committed.push(proposal);
   }
 
-  const additions = proposals.filter((proposal) => {
-    const key = `${proposal.title}|${proposal.category}|${proposal.day}|${proposal.start}|${proposal.end}`;
-    if (acceptedKeys.has(key)) return false;
-    acceptedKeys.add(key);
-    return true;
-  });
-
-  return [...existingItems, ...additions];
+  return committed;
 }

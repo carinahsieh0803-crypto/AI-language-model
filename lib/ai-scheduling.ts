@@ -58,6 +58,9 @@ const weekdayIndexes: Record<string, number> = {
 };
 
 function parseChineseNumber(value: string) {
+  if (!/^(?:[一二兩三四五六七八九]?十[一二三四五六七八九]?|[零一二兩三四五六七八九])$/.test(value)) {
+    return Number.NaN;
+  }
   if (value === "十") return 10;
   if (value.startsWith("十")) {
     return 10 + (chineseNumbers[value[1]] ?? 0);
@@ -103,24 +106,26 @@ function toDateKey(date: Date) {
 }
 
 function resolveWindow(text: string, durationHours: number): TimeRange | undefined {
-  const explicitTime = text.match(/(上午|早上|下午|晚上)?\s*(\d{1,2})[:：](\d{2})/);
+  const explicitTime = text.match(/(上午|早上|下午|傍晚|晚上|晚間)?\s*(\d{1,2})[:：](\d{2})/);
   if (explicitTime) {
     const period = explicitTime[1];
     let hour = Number(explicitTime[2]);
     const minute = Number(explicitTime[3]);
     if (hour > 23 || minute > 59) return undefined;
-    if (period === "下午" || period === "晚上") {
+    if (period === "下午" || period === "傍晚" || period === "晚上" || period === "晚間") {
       if (hour < 12) hour += 12;
     } else if ((period === "上午" || period === "早上") && hour === 12) {
       hour = 0;
     }
     const start = hour + minute / 60;
-    return { start, end: start + durationHours };
+    const end = Math.min(24, start + durationHours);
+    return end > start ? { start, end } : undefined;
   }
 
   if (/上午|早上/.test(text)) return { start: 6, end: 12 };
   if (/中午/.test(text)) return { start: 11, end: 14 };
   if (/下午/.test(text)) return { start: 12, end: 18 };
+  if (/傍晚/.test(text)) return { start: 17, end: 20 };
   if (/晚上|晚間/.test(text)) return { start: 18, end: 24 };
   return undefined;
 }
@@ -137,8 +142,9 @@ export function getCurrentDateReply(now = new Date()) {
 }
 
 export function parseAvailabilityDuration(input: string) {
+  if (/半\s*(?:個)?\s*(?:小時|鐘頭)/.test(input)) return 0.5;
   const durationMatch = input.match(
-    /(\d+(?:\.\d+)?|[零一二兩三四五六七八九十]+)\s*(小時|小時鐘|鐘頭|分鐘|分)/,
+    /(\d+(?:\.\d+)?|[零一二兩三四五六七八九十]+)\s*個?\s*(小時|小時鐘|鐘頭|分鐘)/,
   );
   if (!durationMatch) return 1;
   const duration = parseDuration(durationMatch[1], durationMatch[2]);
@@ -146,9 +152,11 @@ export function parseAvailabilityDuration(input: string) {
 }
 
 export function isAvailabilityQuestion(input: string) {
-  const genericAsk = /還有|有哪些|哪些|哪一些|哪裡有?|哪邊有?|哪幾天|哪天|什麼時候|何時/.test(input)
+  const hasQuestionCue = /有哪些|哪些|哪一些|哪裡有?|哪邊有?|哪幾天|哪天|什麼時候|何時/.test(input);
+  const hasMoreAvailabilityCue = /還有/.test(input) && /空檔|空閒|有空/.test(input);
+  const genericAsk = (hasQuestionCue || hasMoreAvailabilityCue)
     && /時間|時段|空檔/.test(input)
-    && /安排|小組|大家|成員|空閒|有空|空檔|開會|時間/.test(input);
+    && /安排|小組|大家|成員|空閒|有空|空檔|開會/.test(input);
   const specificDayAsk = /(?:今天|明天|後天|大後天|本月|這個月|下個月|下月|今年|明年|這(?:兩|三|四|五|六|七|幾|\d+)天|未來(?:兩|三|四|五|六|七|幾|\d+)天|\d{1,2}\s*(?:月|\/)\s*\d{1,2}|(?:這|本|下|下下)?(?:週|周|星期|禮拜)[一二三四五六日天]?|週末|周末).*(?:有空嗎|有沒有空|有空|空檔)/.test(input);
   return genericAsk || specificDayAsk;
 }
