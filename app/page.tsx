@@ -1014,6 +1014,7 @@ export default function Home() {
   function hasProposalConflict(suggestion: Proposal) {
     if (isPastSchedule(suggestion.date, suggestion.start)) return true;
     const movedIds = new Set((proposal ?? []).map((p) => p.sourceEventId).filter((id): id is string => Boolean(id)));
+    if (replacementTarget) movedIds.add(replacementTarget.id);
     const existingRanges = suggestion.group
       ? getGroupBusyRanges(
         suggestion.date,
@@ -1421,6 +1422,13 @@ export default function Home() {
 
       if (matchedSource && isStrictPersona && (matchedSource.category === "學習" || resolveSchedulingCategory(matchedSource.title) === "學習")) {
         noSlotReply = `嚴格模式（5/5）下，原本已安排的學習行程「${matchedSource.title}」無法由管家修改或換時間，請先完成讀書／學習計畫！如需取消請手動刪除原行程。`;
+      } else if (matchedSource && moveHint?.isReplaceWithNewActivity && nextProposals.length === 1) {
+        nextProposals = [{
+          ...nextProposals[0],
+          date: matchedSource.date,
+          start: matchedSource.start,
+          end: matchedSource.end,
+        }];
       } else if (matchedSource && nextProposals.length === 1) {
         const sourceDuration = matchedSource.end - matchedSource.start;
         const busyForDate = (candidateDate: string) => {
@@ -1563,7 +1571,13 @@ export default function Home() {
       setMessages((current) =>
         appendUserMessage ? [...current, userText, replyText] : [...current, replyText],
       );
-      setMoveSourceTarget(matchedSource);
+      if (matchedSource && moveHint?.isReplaceWithNewActivity) {
+        setMoveSourceTarget(null);
+        setReplacementTarget(matchedSource);
+        setShowOldEventRescheduleTable(false);
+      } else {
+        setMoveSourceTarget(matchedSource);
+      }
       setLastRequest({ text: userText, rejected: [] });
       setProposal(nextProposals);
       return;
@@ -1713,6 +1727,20 @@ export default function Home() {
       return;
     }
 
+    const strictSource = isStrictPersona ? findMoveSourceItem(text) : null;
+    if (strictSource && (strictSource.category === "學習" || resolveSchedulingCategory(strictSource.title) === "學習")) {
+      setMessages((current) => [
+        ...current,
+        text,
+        formatReplyWithPersona(
+          `嚴格模式（5/5）下，原本已安排的學習行程「${strictSource.title}」無法由管家修改或換時間，請先完成讀書／學習計畫！如需取消請手動刪除原行程。`,
+          persona,
+          { isError: true },
+        ),
+      ]);
+      return;
+    }
+
     try {
       const studySessions: StudySession[] = userItems
         .filter((item) => lockedIds.includes(item.id) && !fixedIds.includes(item.id) && !item.group && !item.masked)
@@ -1786,7 +1814,27 @@ export default function Home() {
         const preferredResult = buildPreferredPlan(text);
         if (preferredResult.success) {
           let preferred = toProposals(preferredResult.proposals);
+          const conflictHint = extractMoveSourceHint(text);
           const conflictMoveSource = findMoveSourceItem(text);
+          if (conflictMoveSource && conflictHint?.isReplaceWithNewActivity && preferred.length === 1 && mode === "personal") {
+            const replacementProposal: Proposal = {
+              ...preferred[0],
+              date: conflictMoveSource.date,
+              start: conflictMoveSource.start,
+              end: conflictMoveSource.end,
+            };
+            setMessages((current) => [
+              ...current,
+              text,
+              formatReplyWithPersona("我整理了排程提案，確認前不會新增到行事曆。", persona),
+            ]);
+            setMoveSourceTarget(null);
+            setReplacementTarget(conflictMoveSource);
+            setShowOldEventRescheduleTable(false);
+            setLastRequest({ text, rejected: [] });
+            setProposal([replacementProposal]);
+            return;
+          }
           if (conflictMoveSource && preferred.length === 1) {
             const sourceDuration = conflictMoveSource.end - conflictMoveSource.start;
             const moveConnector = text.match(/(?:移到|改到|挪到|換到|改至|移至|挪至)/);

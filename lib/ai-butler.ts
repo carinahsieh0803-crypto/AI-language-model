@@ -269,7 +269,7 @@ function parseSingleSegment(segment: string, now: Date, inherited: When) {
 }
 
 function parseSegment(segment: string, now: Date, inherited: When) {
-  const moveMatch = segment.match(/(?:移到|改到|挪到|換到|改至|移至|挪至|我要改成|我要改為|我要改|改成|改為|換成)/);
+  const moveMatch = segment.match(/(?:移到|改到|挪到|換到|改至|移至|挪至|我要改成|我要改為|我要改|要改成|要改為|要改|改成|改為|換成|改(?!早|晚|天|期|善|進))/);
   if (moveMatch && moveMatch.index !== undefined) {
     const sourcePart = segment.slice(0, moveMatch.index);
     const targetPart = segment.slice(moveMatch.index + moveMatch[0].length);
@@ -278,7 +278,7 @@ function parseSegment(segment: string, now: Date, inherited: When) {
     const targetHasTimeOrPeriod = targetParsed.start !== undefined
       || targetParsed.windowBound !== undefined
       || Boolean(targetParsed.when.period);
-    const isReplaceWithNewActivity = /^(?:我要改成|我要改為|我要改|改成|改為|換成)$/.test(moveMatch[0]);
+    const isReplaceWithNewActivity = /^(?:我要改成|我要改為|我要改|要改成|要改為|要改|改成|改為|換成|改)$/.test(moveMatch[0]);
     return {
       title: isReplaceWithNewActivity ? (targetParsed.title || sourceParsed.title) : (sourceParsed.title || targetParsed.title),
       duration: targetParsed.duration ?? sourceParsed.duration,
@@ -305,17 +305,20 @@ export function extractMoveSourceHint(input: string, now = new Date()): {
   periodWindow?: TimeRange;
   start?: number;
   direction?: "earlier" | "later";
+  isReplaceWithNewActivity?: boolean;
 } | null {
   const normalized = input.normalize("NFKC");
-  const moveMatch = normalized.match(/(?:移到|改到|挪到|換到|改至|移至|挪至|我要改成|我要改為|我要改|改成|改為|換成)/);
+  const moveMatch = normalized.match(/(?:移到|改到|挪到|換到|改至|移至|挪至|我要改成|我要改為|我要改|要改成|要改為|要改|改成|改為|換成|改(?!早|晚|天|期|善|進))/);
   if (moveMatch && moveMatch.index !== undefined) {
     const sourcePart = normalized.slice(0, moveMatch.index);
     const parsed = parseSingleSegment(sourcePart, now, {});
+    const isReplaceWithNewActivity = /^(?:我要改成|我要改為|我要改|要改成|要改為|要改|改成|改為|換成|改)$/.test(moveMatch[0]);
     return {
       title: parsed.title,
       date: parsed.when.dates?.[0],
       periodWindow: periodWindow(parsed.when.period),
       start: parsed.start,
+      isReplaceWithNewActivity,
     };
   }
   const earlierMatch = normalized.match(/(?:改早一點|改早|早一點|早點|提早|提前|往前)/);
