@@ -1708,8 +1708,13 @@ export default function Home() {
         return;
       }
 
-      const replyText = matchedSource
-        ? output.reply.replace(/（沒說時長的先排\s*1\s*小時）/g, "")
+      const replyText = matchedSource && nextProposals.length === 1
+        ? formatReplyWithPersona(
+          moveHint?.isReplaceWithNewActivity
+            ? `已整理替換提案：確認後會將原本的「${matchedSource.title}」替換為新行程。`
+            : `已整理改期提案：確認後會將「${matchedSource.title}」改到新時段，原本的時段會一併移除。`,
+          persona,
+        )
         : output.reply;
       setMessages((current) =>
         appendUserMessage ? [...current, userText, replyText] : [...current, replyText],
